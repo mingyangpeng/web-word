@@ -65,8 +65,9 @@ fi
 # 口令含特殊字符也不经 shell 二次解析。
 n3306="$(docker exec web-word-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=\"web_word_db\""' 2>/dev/null || echo "?")"
 # 锚点口径：61 = 批次 36 归一快照的核心表数；63 = 61 + page_plugins/feature_plugins
-# （批次 62 页面与功能开关两张动态自持表）。区间判定——低于 61 才告警（缺表），
-# 高于 63 提示有新增动态表（信息性，非错误）。
+# （批次 62 页面与功能开关两张动态自持表）；69 = 63 + 人机协同建模平台 6 张 hcd_*
+# 动态自持表（批次 63，页面/导入首次使用时 ensure）。区间判定——低于 61 才告警
+# （缺表），高于已知锚点提示有新增动态表（信息性，非错误）。
 if [ "$n3306" = "61" ] || [ "$n3306" = "63" ]; then
     say_ok "容器 web_word_db = ${n3306} 表（61 核心锚点 + 动态开关表，完整）"
 elif [ "$n3306" -ge 61 ] 2>/dev/null; then

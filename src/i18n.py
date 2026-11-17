@@ -13,7 +13,7 @@
      文案、``set_lang("en")`` 切语言（写会话 + 登录态时持久化），
      ``is_en()`` 供个别分支逻辑（如只对英文态追加提示）使用。
 
-字典范围（框架层，约 79 条）：17 页侧边栏 label（与 src/page_guides.py
+字典范围（框架层，约 80 条）：18 页侧边栏 label（与 src/page_guides.py
 PAGE_GUIDES 的 label 逐字一致，emoji 保留）、3 条页 H1 主标题（与
 label 不同串的页面主标题，页头 i18n 接线补收）、七区头（与 src/app.py
 _SIDEBAR_ZONES 区名逐字一致；与页 label 同串的三条共用同一条目）、
@@ -198,7 +198,7 @@ def t(zh: str, en: Optional[str] = None) -> str:
 #     例外：各页 H1 主标题（与 label 不同串的）随页头 i18n 接线收编，
 #     保证 en 态页标题不再是中文（双语 review finding）。
 ZH_EN: Dict[str, str] = {
-    # —— 17 页侧边栏 label（与 src/page_guides.py PAGE_GUIDES 逐字一致）——
+    # —— 18 页侧边栏 label（与 src/page_guides.py PAGE_GUIDES 逐字一致）——
     "🔍 搜索释义": "🔍 Search Definitions",
     "🕸️ 知识图谱": "🕸️ Knowledge Graph",
     "📊 语料数据集": "📊 Corpus Dataset",
@@ -207,6 +207,7 @@ ZH_EN: Dict[str, str] = {
     "📥 标注提交": "📥 Annotation Submission",
     "👥 账号管理": "👥 Account Management",
     "📐 信度报告": "📐 Reliability Report",
+    "🤝 人机协同建模": "🤝 Collaborative Modeling",
     "📊 语义分析": "📊 Semantic Analysis",
     "🧩 释义模板": "🧩 Definition Templates",
     "💬 以句搜义": "💬 Search by Sentence",
@@ -224,6 +225,7 @@ ZH_EN: Dict[str, str] = {
     "🧰 数据导入向导": "🧰 Data Import Wizard",
     "📖 词条浏览器": "📖 Entry Browser",
     "👥 用户管理": "👥 User Management",
+    "人机协同范畴化词典建模平台": "Human-Machine Collaborative Categorization Dictionary Modeling Platform",
 
     # —— 七区头（与 src/app.py _SIDEBAR_ZONES 区名逐字一致；与页 label
     #    同串的「📊 语义分析」「🤖 AI 协作」「📖 词典管理」共用上段条目）——

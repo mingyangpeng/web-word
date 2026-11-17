@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2026-11-18 · 批次 63：人机协同范畴化词典建模平台——d2 英语移动动词试点前三步（导入甄别 / 特征标注 / 信度核验）
+
+- **新页面「🤝 人机协同建模」**（key=hcd，🏷️ 语义建模区第 4 位，NEW_ROLES 登录可见；页内分级权限：导入 sys_admin/dict_admin、甄别 editor+、编码 annotator+、批次/信度/导出 reviewer+）——7 tab 对应开发需求七步，前三步完整实现，步骤 4-7 建设中占位
+- **① 义位导入与甄别**：页内 file_uploader 导入 data/d2 预处理 Excel（保留 290 / 剔除 511 自动解析、表头行自动定位、脚注行跳过、文件内重复键去重）；编码表 xlsx 导原型 281 / 边界 9 + 双证据备注（列位偏移免疫——按值内容匹配而非表头列名）；**重导入不覆盖平台内人工判定**（只补元数据）；甄别工作台 data_editor 逐条翻转保留-剔除 + 剔除原因五类
+- **② 语义特征标注**：18 项特征表单（P5+M9+C1 共 15 项进聚类，A1-A3 构式论元仅核验禁入聚类——需求文档口径，不采纳 sheet 标题简写）；每个控件 help 气泡带编码手册判定标准/典型示例/易错点（逐字内置 HCD_FEATURES 常量）；**双人平台内协同不隔离**（coding 按 coder 维度存储），每次保存 18 行 upsert + 版本快照留痕（hcd_coding_versions）
+- **③ 信度核验**：Levin 分层随机抽样批次（默认 50 条、seed 留档可复现、副标注者首个落码自动绑定）；Krippendorff's α 复用 reliability.compute_alpha（P4/P5/M2/C1=ordinal 其余 nominal，overall=可算特征均值，与 run_reliability 同口径）；报告含逐特征条形图（0.7 达标线）+ 冲突条目清单；**达标闸门**——最新 run passed 才开放最终特征矩阵 xlsx 导出（编码表原列序 + 主标注者编码）
+- **数据层 6 张 hcd_* 新表**（hcd_senses/feature_codings/coding_versions/iaa_batches/iaa_runs/import_batches，模块自持 DDL + mysql_db 注册；业务表 63→69，status.sh >63 信息性口径无需改锚点）；与 cs_* 刻意分表（d1/d2 编码手册特征语义不同且 cs_sense_features 无 coder 维度）；**零跨模块 join**（users 展示名一律页面层解析——沙箱库自持性）
+- 解析器独立纯函数 src/hcd_import.py（真 d2 文件哨兵测试锁 290/511/键差集 0）；页面接线四哨兵同步（PAGE_GUIDES 18 页 / ZH_EN / _PAGE_ACCESS_SIX 十二键 / test_page_guides 四表）；grant_local_mysql.sql 补 web_word_hcd_test 授权
+- 全量 **3247 passed / 0 failed**（+38：hcd_import 13 + hcd_db 23 + 哨兵同步衍生 2）
+
 ## 2026-11-15 · 批次 48：双语 review——get_lang 的 AppTest 兼容 P1＋导航按钮形态跟进
 
 - **P1 破案**（AppTest en 态实证链）：SafeSessionState **不支持 .get()**——i18n 用了 `st.session_state.get(ui_lang)` → 每次 AttributeError 被 except 吞 → en 态永远回退 zh（tests/helpers._pget 注释早有记录的坑）。KeyError 精确捕获形态修复——**en 态 AppTest 终验：按钮零中文残留＋区头 Browse/Semantic Modeling 英文化 ✓**；真实浏览器不受影响（正常 SessionState 支持 .get()）

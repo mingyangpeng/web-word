@@ -40,7 +40,7 @@ Streamlit 界面       src/app.py
 ### 界面层 — `src/app.py`
 
 - 页面配置与 `session_state` 初始化（卡片折叠状态、侧边栏折叠状态）；页面体系为
-  **十七页**（`page_guides.py: PAGE_KEYS=17` 单一事实源，16 个显式分支 + search 兜底），
+  **十八页**（`page_guides.py: PAGE_KEYS=18` 单一事实源，17 个显式分支 + search 兜底），
   按 `_PAGE_ACCESS` 角色矩阵过滤（六角色：词典管理员/平台管理员/审校/编纂/标注/只读）。
 - 启动时调用 `init_database()`；失败则置 `DB_AVAILABLE = False` 并在页面提示
   「MySQL 数据库不可用，使用离线模式」，随后统计 / 导出 / 反馈写入全部走空数据分支。
@@ -90,8 +90,10 @@ Streamlit 界面       src/app.py
   | `schema_migrations` | 结构版本记录 | 供 `init_database()` 判断迁移 |
 
   协作/编纂/媒体/供应商/导入导出等域的表见 `src/users_db.py`、`annotation_flow.py`、
-  `reliability.py`、`category_study.py`、`zh_dict.py`、`media_db.py`、`writing_db.py`、
-  `lexical_db.py`、`llm_providers_db.py`、`registry_db.py` 等模块各自的 DDL。
+  `reliability.py`、`category_study.py`、`hcd_db.py`（人机协同范畴化建模平台 6 表，
+  与 category_study 刻意分表——d2 编码手册特征语义不同且需 coder 维度）、`zh_dict.py`、
+  `media_db.py`、`writing_db.py`、`lexical_db.py`、`llm_providers_db.py`、
+  `registry_db.py` 等模块各自的 DDL。
 - 主要函数：`insert_definition` / `get_definition_by_verb` / `get_all_definitions`；
   `get_cluster_graph(…)` / `get_hot_verbs`（带 cache）；`insert_feedback` /
   `get_feedback_by_verb` / `get_feedback_data`；`log_usage` / `clear_old_usage_logs`。

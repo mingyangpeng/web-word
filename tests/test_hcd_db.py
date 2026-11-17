@@ -1,0 +1,390 @@
+"""hcd_db 数据层测试（src/hcd_db.py）—— 沙箱库集成 + 纯函数两层。
+
+与 tests/ 既有约定一致：
+  * 纯函数（sample_senses 分层抽样 / _validate_payload / HCD_FEATURES 常量契约）
+    不碰数据库 —— 本地与 CI 全跑；
+  * 数据层（ensure / upsert_senses / save_coding / 批次 / 信度 glue）依赖真实
+    MySQL —— 沙箱库 web_word_hcd_test（monkeypatch db.MYSQL_DATABASE，连接池
+    按键隔离，跑完 DROP），连不上或无建库权限 skip，CI 依然全绿。
+"""
+
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import src.mysql_db as db  # noqa: E402
+from src import hcd_db  # noqa: E402
+
+TEST_DB = "web_word_hcd_test"
+
+
+def _sense(verb: str, idx: str, label: str, status: str = "保留",
+           levin: str = "51.1 固有定向运动") -> dict:
+    return {"verb": verb, "sense_index": idx, "sense_label": label,
+            "levin_class": levin, "definition": f"{verb} def",
+            "example": f"{verb} ex.", "status": status,
+            "reject_reason": "非位移义" if status == "剔除" else None}
+
+
+def _full_payload(values: dict | None = None, note: str | None = None) -> dict:
+    feats = {code: (values or {}).get(code, 0) for code in hcd_db.HCD_CODES}
+    return {"features": feats, "note": note}
+
+
+@pytest.fixture
+def hcd_sandbox(monkeypatch):
+    """建空沙箱库并让 mysql_db 指向它（test_users_db 同手法），跑完 DROP。"""
+    import pymysql
+
+    conn = None
+    try:
+        conn = pymysql.connect(
+            host=db.MYSQL_HOST, port=db.MYSQL_PORT,
+            user=db.MYSQL_USER, password=db.MYSQL_PASSWORD,
+            charset=db.MYSQL_CHARSET,
+            cursorclass=pymysql.cursors.DictCursor, connect_timeout=3,
+        )
+        cur = conn.cursor()
+        cur.execute(f"DROP DATABASE IF EXISTS {TEST_DB}")
+        cur.execute(f"CREATE DATABASE {TEST_DB} CHARACTER SET utf8mb4 "
+                    f"COLLATE utf8mb4_unicode_ci")
+    except pymysql.err.OperationalError as e:
+        pytest.skip(f"MySQL 不可用或账号无建库权限，跳过 hcd 数据层测试: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+    monkeypatch.setattr(db, "MYSQL_DATABASE", TEST_DB)
+    yield
+    # 还原全局再删库：避免池中归还路径引用已删的库（test_users_db 注释口径）
+    conn = pymysql.connect(
+        host=db.MYSQL_HOST, port=db.MYSQL_PORT,
+        user=db.MYSQL_USER, password=db.MYSQL_PASSWORD,
+        charset=db.MYSQL_CHARSET,
+        cursorclass=pymysql.cursors.DictCursor, connect_timeout=3,
+        autocommit=True,
+    )
+    conn.cursor().execute(f"DROP DATABASE IF EXISTS {TEST_DB}")
+    conn.close()
+
+
+# ============================================
+# 纯函数层（不碰库，CI 全跑）
+# ============================================
+
+class TestFeatureConstants:
+    """HCD_FEATURES 常量契约：18 项 / 15 列聚类 / A 组仅核验 / 手册字段齐全。"""
+
+    def test_18_codes_15_clustering(self):
+        assert len(hcd_db.HCD_CODES) == 18
+        assert len(hcd_db.HCD_CLUSTERING_CODES) == 15
+        assert all(not c.startswith("A") for c in hcd_db.HCD_CLUSTERING_CODES)
+        assert {c for c in hcd_db.HCD_CODES if c.startswith("A")} == \
+            {"A1", "A2", "A3"}
+
+    def test_feature_metadata_complete(self):
+        for feat in hcd_db.HCD_FEATURES:
+            assert feat["standard"] and feat["examples"] and feat["pitfall"], feat
+            assert feat["group"] and feat["label"]
+            if feat["kind"] == "value":
+                assert feat["options"], feat["code"]
+            else:
+                # M1/M3 哑变量 4 选，A 组核验 3 项
+                assert len(feat["subs"]) == (3 if feat["code"] == "A" else 4), \
+                    feat["code"]
+
+    def test_value_types(self):
+        assert hcd_db.HCD_FEATURE_TYPE["P4"] == "ordinal"
+        assert hcd_db.HCD_FEATURE_TYPE["P5"] == "ordinal"
+        assert hcd_db.HCD_FEATURE_TYPE["M2"] == "ordinal"
+        assert hcd_db.HCD_FEATURE_TYPE["C1"] == "ordinal"
+        assert hcd_db.HCD_FEATURE_TYPE["P1"] == "nominal"
+        assert hcd_db.HCD_FEATURE_TYPE["M1a"] == "nominal"
+        assert hcd_db.HCD_FEATURE_TYPE["A1"] == "nominal"
+
+
+class TestSampleSenses:
+    """分层抽样纯函数：确定性 / 分层覆盖 / size 边界。"""
+
+    def _pool(self, n_per_class: int = 4, classes=("a", "b", "c")) -> list:
+        senses = []
+        sid = 1
+        for cls in classes:
+            for _ in range(n_per_class):
+                senses.append({"id": sid, "verb": f"v{sid}", "sense_index": "1",
+                               "sense_label": "x", "levin_class": cls})
+                sid += 1
+        return senses
+
+    def test_deterministic_same_seed(self):
+        pool = self._pool()
+        assert hcd_db.sample_senses(pool, 6, seed=2026) == \
+            hcd_db.sample_senses(pool, 6, seed=2026)
+
+    def test_diff_seed_differs(self):
+        pool = self._pool(20, classes=tuple(f"c{i}" for i in range(5)))
+        assert hcd_db.sample_senses(pool, 15, seed=1) != \
+            hcd_db.sample_senses(pool, 15, seed=2)
+
+    def test_stratified_coverage(self):
+        pool = self._pool(10, classes=("a", "b", "c"))
+        picked = hcd_db.sample_senses(pool, 9, seed=7)
+        assert len(picked) == 9
+        by_cls = {s["levin_class"] for s in pool if s["id"] in picked}
+        assert by_cls == {"a", "b", "c"}  # 每层都有
+
+    def test_size_boundaries(self):
+        pool = self._pool()
+        assert hcd_db.sample_senses(pool, 0, seed=1) == []
+        assert hcd_db.sample_senses([], 10, seed=1) == []
+        assert len(hcd_db.sample_senses(pool, 999, seed=1)) == len(pool)
+
+    def test_sorted_output(self):
+        pool = self._pool()
+        picked = hcd_db.sample_senses(pool, 5, seed=3)
+        assert picked == sorted(picked)
+
+
+class TestValidatePayload:
+    def test_valid_full_payload(self):
+        assert hcd_db._validate_payload(_full_payload()) is None
+
+    def test_missing_feature(self):
+        p = _full_payload()
+        del p["features"]["P1"]
+        assert "缺少特征 P1" in hcd_db._validate_payload(p)
+
+    def test_bad_value(self):
+        assert hcd_db._validate_payload(_full_payload({"P4": 3})) is not None
+        assert hcd_db._validate_payload(_full_payload({"P1": True})) is not None
+        p = _full_payload()
+        p["features"]["XX"] = 1
+        assert "未知特征码" in hcd_db._validate_payload(p)
+
+    def test_bad_note(self):
+        p = _full_payload()
+        p["note"] = 123
+        assert hcd_db._validate_payload(p) is not None
+
+
+# ============================================
+# 沙箱库集成层
+# ============================================
+
+@pytest.mark.skipif(os.getenv("MYSQL_PORT", "3307") == "3306" and not os.getenv("CI"),
+                    reason="测试必须走宿主 3307（conftest fail-fast 兜底）")
+class TestHcdDbIntegration:
+    """ensure / upsert / 编码留痕 / 批次 / 信度 glue —— 沙箱库内全链。"""
+
+    def test_ensure_tables_idempotent(self, hcd_sandbox):
+        assert hcd_db.ensure_hcd_tables() is True
+        assert hcd_db.ensure_hcd_tables() is True  # 幂等
+        assert hcd_db.get_pool_stats() == {"total": 0, "kept": 0, "rejected": 0,
+                                           "coded": 0}
+
+    def test_upsert_senses_insert_then_metadata_only(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        senses = [_sense("walk", "1", "步行义"), _sense("flee", "1", "逃离义"),
+                  _sense("advance", "3", "价格上涨义", status="剔除")]
+        counts = hcd_db.upsert_senses(senses)
+        assert counts["inserted"] == 3
+        assert hcd_db.get_pool_stats()["total"] == 3
+
+        # 平台内人工翻转：advance 剔除 → 保留（reason 清空）
+        rows = hcd_db.list_senses(status="剔除")
+        assert len(rows) == 1
+        assert hcd_db.update_sense_judgment(int(rows[0]["id"]), "保留", None)
+
+        # 重导入：元数据更新，判定状态不被文件覆盖（仍是人工翻转后的保留）
+        senses[2]["definition"] = "updated def"
+        counts2 = hcd_db.upsert_senses(senses)
+        assert counts2["inserted"] == 0
+        assert counts2["updated"] + counts2["unchanged"] == 3
+        adv = next(r for r in hcd_db.list_senses()
+                   if r["verb"] == "advance")
+        assert adv["status"] == "保留", "重导入不得覆盖平台内人工判定"
+        assert adv["definition"] == "updated def"
+
+    def test_save_coding_and_versions(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        sid = int(hcd_db.list_senses()[0]["id"])
+        assert hcd_db.save_coding(sid, 7, _full_payload({"P1": 1, "M1a": 1},
+                                                        note="双证据分歧备注"))
+        coding = hcd_db.get_coding(sid, 7)
+        assert coding["features"]["P1"] == 1
+        assert coding["features"]["M1a"] == 1
+        assert coding["features"]["C1"] == 0
+        assert coding["note"] == "双证据分歧备注"
+
+        # 覆盖更新 + 第二个版本快照
+        assert hcd_db.save_coding(sid, 7, _full_payload({"P1": 0}, note=None))
+        coding = hcd_db.get_coding(sid, 7)
+        assert coding["features"]["P1"] == 0
+        versions = hcd_db.list_coding_versions(sid, 7)
+        assert len(versions) == 2
+        assert versions[0]["payload"]["features"]["P1"] == 0  # 新版在前
+        assert versions[1]["payload"]["features"]["P1"] == 1
+
+        # 校验失败不落库
+        assert hcd_db.save_coding(sid, 7, {"features": {}}) is False
+        assert len(hcd_db.list_coding_versions(sid, 7)) == 2
+
+        # 覆盖统计
+        assert hcd_db.count_coded_senses(coder_id=7) == 1
+        assert hcd_db.count_coded_senses(coder_id=8) == 0
+        assert hcd_db.get_coded_sense_ids(7) == [sid]
+
+    def test_import_batch_ledger(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        batch_id = hcd_db.record_import_batch(
+            "第二阶段义位甄别结果.xlsx", "screening", "a" * 64,
+            rows_total=801, rows_ok=801, rows_rejected=0,
+            detail={"kept": 290}, imported_by=1)
+        assert batch_id is not None
+
+    def test_batch_sampling_and_reliability(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        senses = [_sense(f"v{i}", "1", f"义{i}",
+                         levin=f"51.{i % 3 + 1} 类") for i in range(12)]
+        hcd_db.upsert_senses(senses)
+        ids = [int(r["id"]) for r in hcd_db.list_senses(status="保留")]
+        assert len(ids) == 12
+
+        batch_id = hcd_db.create_iaa_batch("试点抽样", 8, 2026, coder_primary_id=7,
+                                           coder_second_id=None, created_by=1)
+        assert batch_id is not None
+        batch = hcd_db.get_iaa_batch(batch_id)
+        assert len(batch["sense_id_list"]) == 8
+        assert batch["coder_second_id"] is None
+        assert hcd_db.sample_senses(hcd_db.list_senses(status="保留"), 8, 2026) == \
+            batch["sense_id_list"], "抽样清单必须 seed 可复现"
+
+        # 主标注者全标，副标注者标一半 —— auto-bind + 覆盖统计
+        for sid in batch["sense_id_list"]:
+            assert hcd_db.save_coding(sid, 7, _full_payload())
+        for sid in batch["sense_id_list"][:4]:
+            assert hcd_db.save_coding(sid, 9, _full_payload())
+
+        coverage = {b["id"]: b for b in hcd_db.list_iaa_batches()}[batch_id]
+        assert coverage["primary_coded"] == 8
+        assert coverage["second_coded"] == 0  # 尚未绑定
+
+        second = hcd_db.auto_bind_second_coder(batch_id, 7)
+        assert second == 9, "首个非主标注者落码应自动绑定"
+
+        # 完全一致编码 → α = 1.0 达标
+        result = hcd_db.compute_batch_reliability(batch_id, computed_by=1)
+        assert result["ok"] is True
+        assert result["second_id"] == 9
+        assert result["n_coders"] == 2
+        # n_units 口径与 reliability.run_reliability 一致：有任一编码的单元数
+        # （主标 8 条全标、副标 4 条 → 8；α 计算只用成对单元，缺失容忍）
+        assert result["n_units"] == 8
+        assert result["overall_alpha"] == 1.0
+        assert result["passed"] is True
+        assert result["conflicts"] == []
+        runs = hcd_db.list_iaa_runs(batch_id)
+        assert len(runs) == 1 and runs[0]["passed"] == 1
+        assert hcd_db.latest_passed_run(batch_id)["id"] == runs[0]["id"]
+
+    def test_reliability_conflicts_and_rerun_history(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        sid = int(hcd_db.list_senses()[0]["id"])
+        batch_id = hcd_db.create_iaa_batch("冲突批次", 10, 1, coder_primary_id=7, coder_second_id=9)
+        batch = hcd_db.get_iaa_batch(batch_id)
+        assert sid in batch["sense_id_list"]
+        hcd_db.save_coding(sid, 7, _full_payload({"P4": 2}))
+        hcd_db.save_coding(sid, 9, _full_payload({"P4": 1}))
+        for other in [i for i in batch["sense_id_list"] if i != sid]:
+            hcd_db.save_coding(other, 7, _full_payload())
+            hcd_db.save_coding(other, 9, _full_payload())
+
+        result = hcd_db.compute_batch_reliability(batch_id)
+        assert result["ok"] is True
+        assert result["per_feature"]["P4"] < 1.0
+        assert any(c["code"] == "P4" and c["sense_id"] == sid
+                   for c in result["conflicts"])
+        assert {c["verb"] for c in result["conflicts"]} == {"walk"}
+
+        # 修订后重跑：历史运行两条，后者 passed
+        hcd_db.save_coding(sid, 9, _full_payload({"P4": 2}))
+        result2 = hcd_db.compute_batch_reliability(batch_id)
+        assert result2["overall_alpha"] == 1.0 and result2["passed"] is True
+        runs = hcd_db.list_iaa_runs(batch_id)
+        assert len(runs) == 2 and runs[0]["passed"] == 1
+
+    def test_reliability_blocked_without_second(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        batch_id = hcd_db.create_iaa_batch("单人批次", 10, 1, coder_primary_id=7, coder_second_id=None)
+        sid = hcd_db.get_iaa_batch(batch_id)["sense_id_list"][0]
+        hcd_db.save_coding(sid, 7, _full_payload())
+        result = hcd_db.compute_batch_reliability(batch_id)
+        assert result["ok"] is False
+        assert "副标注者" in result["error"]
+        assert hcd_db.list_iaa_runs(batch_id) == []
+
+    def test_matrix_rows_export_source(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义"),
+                              _sense("run", "2", "奔跑义")])
+        rows = hcd_db.list_senses(status="保留")
+        for r in rows:
+            hcd_db.save_coding(int(r["id"]), 7,
+                               _full_payload(note=f"备注-{r['verb']}"))
+        matrix = hcd_db.get_matrix_rows(7)
+        assert len(matrix) == 2
+        walk = next(r for r in matrix if r["verb"] == "walk")
+        assert walk["features"]["P1"] == 0
+        assert walk["coding_note"] == "备注-walk"
+        # 其他标注者的编码不混入
+        assert all(r["coding_note"] == f"备注-{r['verb']}" for r in matrix)
+
+
+class TestFailOpen:
+    """降级纪律：DB 不可用时读面返回安全默认值，不抛到页面层。"""
+
+    def _kill_db(self, monkeypatch):
+        def _boom(*a, **k):
+            raise RuntimeError("db unavailable")
+        monkeypatch.setattr(hcd_db, "get_db_cursor", _boom)
+
+    def test_reads_fail_open(self, monkeypatch):
+        self._kill_db(monkeypatch)
+        assert hcd_db.get_pool_stats() == {"total": 0, "kept": 0, "rejected": 0,
+                                           "coded": 0}
+        assert hcd_db.list_senses() == []
+        assert hcd_db.get_sense(1) is None
+        assert hcd_db.get_senses_by_ids([1, 2]) == []
+        assert hcd_db.list_levin_classes() == []
+        assert hcd_db.get_coding(1, 1) == {"features": {}, "note": None}
+        assert hcd_db.list_coding_versions(1, 1) == []
+        assert hcd_db.count_coded_senses(1) == 0
+        assert hcd_db.get_coded_sense_ids(1) == []
+        assert hcd_db.list_iaa_batches() == []
+        assert hcd_db.list_iaa_runs(1) == []
+        assert hcd_db.latest_passed_run(1) is None
+        assert hcd_db.get_iaa_batch(1) is None
+        assert hcd_db.get_matrix_rows(1) == []
+
+    def test_writes_fail_closed_to_false(self, monkeypatch):
+        self._kill_db(monkeypatch)
+        assert hcd_db.ensure_hcd_tables() is False
+        assert hcd_db.update_sense_judgment(1, "保留", None) is False
+        assert hcd_db.update_sense_metadata("walk", "1", "步行义",
+                                            "原型成员", None, None) is False
+        assert hcd_db.record_import_batch("f.xlsx", "screening", None, 0, 0, 0,
+                                          None, None) is None
+        assert hcd_db.create_iaa_batch("b", 10, 1, 1, None) is None
+        assert hcd_db.save_coding(1, 1, _full_payload()) is False
+        assert hcd_db.auto_bind_second_coder(1, 1) is None
+
+    def test_compute_reliability_degrades(self, monkeypatch):
+        self._kill_db(monkeypatch)
+        result = hcd_db.compute_batch_reliability(1, computed_by=1)
+        assert result["ok"] is False and result["error"]

@@ -304,9 +304,9 @@ class TestIsEn:
 # ============================================
 
 class TestDictionary:
-    def test_dict_covers_all_17_page_labels(self):
-        """17 页 label（import src.page_guides 读真值）逐条收录且 emoji 保留。"""
-        assert len(PAGE_GUIDES) == 17, "页数哨兵：PAGE_GUIDES 应为 17 页"
+    def test_dict_covers_all_18_page_labels(self):
+        """18 页 label（import src.page_guides 读真值）逐条收录且 emoji 保留。"""
+        assert len(PAGE_GUIDES) == 18, "页数哨兵：PAGE_GUIDES 应为 18 页"
         for page_key, guide in PAGE_GUIDES.items():
             label = guide["label"]
             assert label in i18n.ZH_EN, f"页 {page_key} 的 label 未收录: {label}"

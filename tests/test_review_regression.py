@@ -148,8 +148,8 @@ _SESSIONS = {
 # 基础页 annotate 虽全员可见，页级另有 role gate —— 直入闸门单独断言）。
 _ALL_PAGES = {
     "ai_hub", "annotate", "cluster", "corpus", "dict_admin", "domain", "graph",
-    "help", "lexical", "model_settings", "reliability", "search", "semantic",
-    "submission", "template", "users_admin", "writing",
+    "help", "hcd", "lexical", "model_settings", "reliability", "search",
+    "semantic", "submission", "template", "users_admin", "writing",
 }
 _EXPECTED_VISIBLE = {
     "anon": {"annotate", "corpus", "domain", "graph", "help", "search"},

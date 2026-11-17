@@ -48,6 +48,7 @@ CREATE DATABASE IF NOT EXISTS web_word_migration_test
 --   web_word_ai_ledger_test  test_ai_ledger
 --   web_word_media_test      test_media_db
 --   web_word_wordforms_test  test_wordforms_db
+--   web_word_hcd_test        test_hcd_db（人机协同范畴化建模平台，批次 63）
 CREATE DATABASE IF NOT EXISTS web_word_users_test
     CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE DATABASE IF NOT EXISTS web_word_flow_test
@@ -57,6 +58,8 @@ CREATE DATABASE IF NOT EXISTS web_word_ai_ledger_test
 CREATE DATABASE IF NOT EXISTS web_word_media_test
     CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE DATABASE IF NOT EXISTS web_word_wordforms_test
+    CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS web_word_hcd_test
     CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- ---------- 3. 建用户（幂等）----------
@@ -266,3 +269,8 @@ GRANT ALL PRIVILEGES ON `web\_word\_r1\_test`.* TO 'web_word_user'@'%';
 GRANT ALL PRIVILEGES ON `web\_word\_pageplug\_test`.* TO 'web_word_user'@'127.0.0.1';
 GRANT ALL PRIVILEGES ON `web\_word\_pageplug\_test`.* TO 'web_word_user'@'localhost';
 GRANT ALL PRIVILEGES ON `web\_word\_pageplug\_test`.* TO 'web_word_user'@'%';
+
+-- 批次 63：人机协同范畴化建模平台（src/hcd_db.py → tests/test_hcd_db.py 沙箱库）
+GRANT ALL PRIVILEGES ON `web\_word\_hcd\_test`.* TO 'web_word_user'@'localhost';
+GRANT ALL PRIVILEGES ON `web\_word\_hcd\_test`.* TO 'web_word_user'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON `web\_word\_hcd\_test`.* TO 'web_word_user'@'%';

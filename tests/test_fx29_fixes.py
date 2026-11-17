@@ -164,12 +164,12 @@ def test_loader_failure_falls_through_to_search(monkeypatch):
 
 
 def test_landing_targets_always_valid_page_keys(monkeypatch):
-    """路由契约哨兵：三分支落地键必属 PAGE_KEYS（键集 17 键不变）。
+    """路由契约哨兵：三分支落地键必属 PAGE_KEYS（键集 18 键不变）。
 
     RV15-1：admin（可裁决）落 ai_hub；annotator/viewer（无裁决权）顺序到
     分支 2 落续接点 cluster（cluster 六角色全可见）—— 落地键仍在可见集内。
     """
-    assert len(PAGE_KEYS) == 17
+    assert len(PAGE_KEYS) == 18
     monkeypatch.setattr(app_module, "pending_inbox_count", lambda: 2)
     app_module.set_resume_page_loader(lambda uid: "cluster")
     hits = {app_module._landing_page_for(u) for u in (_ADMIN, _ANNOTATOR, _VIEWER)}

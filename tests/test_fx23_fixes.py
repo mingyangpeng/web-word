@@ -41,7 +41,7 @@ from tests.helpers import _goto, _nav_buttons, _new_at, _radio_keys  # noqa: E40
 # 七区权威口径（区名 → 页键集合），与 docs/使用说明书.md §四 界面导览一致
 EXPECTED_ZONES = {
     "🔍 查阅展示": {"search", "graph", "corpus", "domain", "semantic"},
-    "🏷️ 语义建模": {"annotate", "submission", "reliability"},
+    "🏷️ 语义建模": {"annotate", "submission", "reliability", "hcd"},
     "📊 语义分析": {"cluster"},
     "✍️ 编纂产出": {"template", "writing", "lexical"},
     "🤖 AI 协作": {"ai_hub"},
@@ -55,7 +55,7 @@ ANON_VISIBLE = ["search", "graph", "corpus", "domain", "annotate", "help"]
 
 # 未登录不得出现的登录页（submission/users_admin/reliability 三受保护页 +
 # 八个区级/工作区登录页；annotate 与 help 照实可见，见模块 docstring）
-ANON_HIDDEN = ("submission", "users_admin", "reliability", "cluster",
+ANON_HIDDEN = ("submission", "users_admin", "reliability", "hcd", "cluster",
                "template", "semantic", "dict_admin", "ai_hub",
                "writing", "lexical", "model_settings")
 

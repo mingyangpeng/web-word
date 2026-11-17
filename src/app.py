@@ -72,6 +72,7 @@ from src.annotation_flow import (
 # 消费面 = writing_pages FX-39 撰写台，API 单一实现点在 user_context_db）。
 from src import user_context_db
 from src.reliability import render_reliability_page
+from src.hcd_platform_page import render_hcd_platform_page
 from src.cluster_analysis import render_semantic_analysis_page
 from src.template_engine import render_template_page
 from src.semantic_search import render_semantic_search_page
@@ -357,6 +358,10 @@ _PAGE_ACCESS_SIX: Dict[str, tuple] = {
     # 拦截文案指的路不存在）。入口可见性与页面体闸同口径对齐。
     "users_admin": ("sys_admin", "dict_admin"),
     "reliability": ("dict_admin", "sys_admin", "reviewer"),
+    # 批次 63：人机协同范畴化建模平台（d2 英语移动动词试点）——研究工作台，
+    # 登录即可见（页内按动作分权限：导入 admin / 甄别 editor+ / 编码 annotator+ /
+    # 信度与导出 reviewer+，与 reliability 页同口径的页内纵深防御）。
+    "hcd": NEW_ROLES,
     "cluster": NEW_ROLES,
     "template": NEW_ROLES,
     "semantic": NEW_ROLES,
@@ -431,7 +436,7 @@ def _visible_page_keys(user: Optional[Dict[str, Any]]) -> List[str]:
 #     照实归「语义建模」区 —— 未登录仍出现在侧边栏（现状口径，点击见「请先登录」）。
 _SIDEBAR_ZONES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("🔍 查阅展示", ("search", "graph", "corpus", "domain", "semantic")),
-    ("🏷️ 语义建模", ("annotate", "submission", "reliability")),
+    ("🏷️ 语义建模", ("annotate", "submission", "reliability", "hcd")),
     ("📊 语义分析", ("cluster",)),
     ("✍️ 编纂产出", ("template", "writing", "lexical")),
     ("🤖 AI 协作", ("ai_hub",)),
@@ -461,7 +466,7 @@ _ZONE_EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]")
 #   * help —— 帮助中心兜底路由页：全员可达的兜底出口（未登录/停用态
 #     都要能找到帮助），不参与模块停用。
 _PAGE_TO_MODULE: Dict[str, str] = {
-    "annotate": "d", "submission": "d", "reliability": "d",
+    "annotate": "d", "submission": "d", "reliability": "d", "hcd": "d",
     "cluster": "p", "template": "p", "writing": "p", "lexical": "p",
     "dict_admin": "p",
     "ai_hub": "a", "model_settings": "a",
@@ -4387,10 +4392,11 @@ def render_reviewer_panel() -> None:
 # 主函数
 # ============================================
 def main():
-    """主函数：按 session_state["page"] 分派到各页（十七页（16 显式分支 +
+    """主函数：按 session_state["page"] 分派到各页（十八页（17 显式分支 +
     search 兜底）：十二功能页 +
     词典管理/AI 协作/撰写审校/例证对译四工作区页 + 帮助中心；规范 §5 UI 集成契约；
-    批次 8「🏃‍♀️ 范畴深挖」并入「📊 语义分析」后 15→14，批次 9 增 writing/lexical）。
+    批次 8「🏃‍♀️ 范畴深挖」并入「📊 语义分析」后 15→14，批次 9 增 writing/lexical，
+    批次 63 增 hcd 人机协同建模）。
 
     登录门在分派处判定（require_login，规范 §6-4）：标注页与新增三页
     （submission / users_admin / reliability）未登录渲染「请先登录」并 return；
@@ -4451,6 +4457,9 @@ def main():
     elif _page == "reliability":
         if require_login() is not None:
             render_reliability_entry()
+    elif _page == "hcd":
+        if require_login() is not None:
+            render_hcd_entry()
     elif _page == "cluster":
         if require_login() is not None:
             render_cluster_entry()
@@ -4495,6 +4504,12 @@ def render_reliability_entry() -> None:
     """📐 信度报告入口：使用说明 + Agent C 页面（函数内部另有 reviewer/admin 门）。"""
     render_page_usage_guide("reliability")
     render_reliability_page()
+
+
+def render_hcd_entry() -> None:
+    """🤝 人机协同建模入口：使用说明 + 建模平台页面（页内另有分级权限门）。"""
+    render_page_usage_guide("hcd")
+    render_hcd_platform_page()
 
 
 def render_cluster_entry() -> None:

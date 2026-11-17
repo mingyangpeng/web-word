@@ -54,8 +54,9 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
     MODULE_D: {
         "name": "义位权威库",
         "symbol": "D",
-        "pages": ("annotate", "submission", "reliability"),
-        "description": "义位数据与标注工作流（标注平台/标注提交/信度报告）",
+        "pages": ("annotate", "submission", "reliability", "hcd"),
+        "description": "义位数据与标注工作流（标注平台/标注提交/信度报告/"
+                       "人机协同建模）",
         "lock": False,
     },
     MODULE_C: {

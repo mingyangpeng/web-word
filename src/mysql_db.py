@@ -593,6 +593,18 @@ def _register_zh_dict_tables() -> None:
     except ImportError as e:
         logger.warning(f"zh_dict module unavailable, skip its tables: {e}")
 
+# 人机协同范畴化建模平台 6 表（batch63）：hcd_senses / hcd_feature_codings /
+# hcd_coding_versions / hcd_iaa_batches / hcd_iaa_runs / hcd_import_batches。
+# 表结构单一来源在 src/hcd_db.py（d2 英语移动动词试点；与 cs_* 刻意分表，
+# 见 hcd_db 模块 docstring），注册机制同上。
+def _register_hcd_tables() -> None:
+    """注册协同建模平台六表（表结构单一来源在 src/hcd_db.py，注册机制同上）。"""
+    try:
+        from src import hcd_db
+        hcd_db.register_tables()
+    except ImportError as e:
+        logger.warning(f"hcd_db module unavailable, skip its tables: {e}")
+
 # ============================================
 # 结构迁移
 # ============================================
@@ -996,9 +1008,11 @@ def init_database(max_retries: int = 3, retry_delay: float = 2.0) -> bool:
             # Use the database
             cursor.execute(f"USE `{MYSQL_DATABASE}`")
 
-            # 语义分析 8 表（v9）+ 现汉7 词典 3 表（v10）：注册进 CREATE_TABLES_SQL 再统一建表
+            # 语义分析 8 表（v9）+ 现汉7 词典 3 表（v10）+ 协同建模 6 表（batch63）：
+            # 注册进 CREATE_TABLES_SQL 再统一建表
             _register_category_study_tables()
             _register_zh_dict_tables()
+            _register_hcd_tables()
 
             # Create tables
             for table_sql in CREATE_TABLES_SQL:

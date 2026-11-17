@@ -23,7 +23,7 @@ from src.page_guides import PAGE_GUIDES, PAGE_KEYS, page_label, render_page_usag
 # app.py 的八页分派（与 main() 的 elif 链一致；批次 8：category 并入 cluster
 # —— 语义分析页，旧键在 main() 顶部重定向）
 APP_PAGES = {"search", "graph", "corpus", "domain", "annotate",
-             "submission", "users_admin", "reliability",
+             "submission", "users_admin", "reliability", "hcd",
              "cluster", "template", "semantic", "dict_admin", "ai_hub",
              "writing", "lexical",
              "model_settings", "help"}
@@ -38,6 +38,7 @@ _ANCHORS = {
     "submission": "覆盖更新",
     "users_admin": "角色",
     "reliability": "Krippendorff",
+    "hcd": "Krippendorff",
     "cluster": "图式对齐",
     "template": "母图式",
     "semantic": "Gower",
@@ -58,6 +59,7 @@ _ANCHORS_PRINCIPLE = {
     "submission": "独立性",
     "users_admin": "自保护",
     "reliability": "AI-assisted",
+    "hcd": "分层",
     "cluster": "Gower",
     "template": "确定性槽位拼装",
     "semantic": "最近邻",
@@ -78,6 +80,8 @@ _SESSION_USERS = {
                     "role": "reviewer"},
     "submission": {"id": 2, "username": "coder_e2e", "display_name": "测试标注员",
                    "role": "annotator"},
+    "hcd": {"id": 2, "username": "coder_e2e", "display_name": "测试标注员",
+            "role": "annotator"},
     "cluster": {"id": 1, "username": "admin", "display_name": "管理员", "role": "admin"},
     "template": {"id": 1, "username": "admin", "display_name": "管理员", "role": "admin"},
     "semantic": {"id": 1, "username": "admin", "display_name": "管理员", "role": "admin"},
@@ -92,7 +96,7 @@ def test_page_keys_match_app_pages():
     """结构锁：PAGE_GUIDES 键 == app.py 的页面集合。"""
     assert set(PAGE_KEYS) == APP_PAGES
     assert list(PAGE_KEYS) == ["search", "graph", "corpus", "domain", "annotate",
-                               "submission", "users_admin", "reliability",
+                               "submission", "users_admin", "reliability", "hcd",
                                "cluster", "template", "semantic",
                                "dict_admin", "ai_hub", "writing", "lexical",
                                "model_settings", "help"]
@@ -102,7 +106,7 @@ def test_every_guide_has_required_fields():
     for key, guide in PAGE_GUIDES.items():
         assert set(guide) >= {"label", "purpose", "steps", "notes"}, key
         assert guide["label"].startswith(("🔍", "🕸️", "📊", "🧭", "🏷️", "🏃‍♀️",
-                                          "📥", "👥", "📐", "📈", "🧩", "🧠", "💬", "📖", "🤖", "✍️", "❓")), key
+                                          "📥", "👥", "📐", "📈", "🧩", "🧠", "💬", "📖", "🤖", "🤝", "✍️", "❓")), key
         assert len(guide["steps"]) >= 3, f"{key} 步骤过少"
         assert any(kw in guide["purpose"] or kw in " ".join(guide["steps"])
                    for kw in (_ANCHORS[key],)), f"{key} 缺专属锚点 {_ANCHORS[key]}"
@@ -198,11 +202,11 @@ def test_page_access_table_consistent_with_registration():
     )
     from src.users_db import NEW_ROLES  # noqa: E402
 
-    keys = {"submission", "users_admin", "reliability",
+    keys = {"submission", "users_admin", "reliability", "hcd",
             "cluster", "template", "semantic", "dict_admin", "ai_hub",
             "writing", "lexical", "model_settings"}
     assert set(_PAGE_ACCESS_SIX) == keys, \
-        "_PAGE_ACCESS_SIX 键应恰为十一个非基础页（基础六页与帮助中心对所有人可见，不进表）"
+        "_PAGE_ACCESS_SIX 键应恰为十二个非基础页（基础六页与帮助中心对所有人可见，不进表）"
     assert set(_PAGE_ACCESS) == set(_PAGE_ACCESS_SIX), "两表键集漂移"
 
     legacy_canonical = {"admin", "reviewer", "annotator", "viewer"}

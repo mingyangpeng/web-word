@@ -1,0 +1,1063 @@
+"""人机协同范畴化词典建模平台（hcd）数据层 —— d2 英语移动动词试点的存储与查询。
+
+数据链：data/d2/第二个部分…/语义特征标注编码表.xlsx + 第一个部分…/第二阶段义位甄别结果.xlsx
+   → 平台「① 义位导入与甄别」页内 file_uploader 导入（src/hcd_import.py 解析，
+     本模块落库）
+   → 「② 语义特征标注」工作台双人编码（hcd_feature_codings 按 coder 维度存）
+   → 「③ 信度核验」抽样批次 + Krippendorff's α（复用 src/reliability.compute_alpha）
+   → （后续批次）聚类/谱系树/MDS —— 本模块只存编码矩阵，聚类消费在步骤 4。
+
+与既有 cs_*（category study，d1 跑范畴）的关系：**刻意分表**。d2 编码手册与
+d1 的特征语义不同（P5：路径构型 vs 速度；M3 介质：步行/飞行/滑行滚动/涉水 vs
+陆地/水/空气/其他），且 cs_sense_features 无 coder 维度、撑不起双人 IAA ——
+两套研究工具不共键不共表，与 oald_senses / word_senses 分表的既定纪律同源。
+
+表结构（6 张，register_tables 挂入 mysql_db.CREATE_TABLES_SQL；ensure 幂等自持）：
+
+  hcd_senses           义位池：甄别结果落地（保留/剔除 + 剔除原因 + 原型/边界）
+  hcd_feature_codings  编码表：sense × feature × coder 三维（双人各存一行组）
+  hcd_coding_versions  版本留痕：每次保存插一行 18 项取值快照（含双证据备注）
+  hcd_iaa_batches      抽样批次：分层随机抽样清单 + 主/副标注者
+  hcd_iaa_runs         信度运行：一批次多次运行（修订 → 重检留痕）
+  hcd_import_batches   导入台账：文件名/指纹/行数/报告
+
+判定口径（重要）：重导入**不覆盖**已存在义位的 status / reject_reason ——
+xlsx 是初判事实源，平台内的人工翻转判定优先于文件（导入只补元数据）。
+"""
+
+import json
+import logging
+import random
+from typing import Any, Dict, List, Optional
+
+from src.mysql_db import get_db_cursor
+
+logger = logging.getLogger(__name__)
+
+LOW_ALPHA_THRESHOLD = 0.7  # 信度达标线（与 reliability.LOW_ALPHA_THRESHOLD 同口径）
+
+# 剔除原因类型（d2 统计与甄别说明 sheet 的五类口径）
+HCD_REJECT_REASONS = [
+    "非位移义",
+    "隐喻与抽象位移",
+    "客体位移(致使移动)",
+    "原地自含运动",
+    "语料复核剔除",
+]
+
+# ============================================
+# 编码手册常量（源自 d2 编码手册 sheet，判定标准/示例/易错点逐字收录）
+# ============================================
+# kind: value = 单选量级特征（radio）；dummy = 哑变量（checkbox，可多选）。
+# value_type 供 Krippendorff's α 与后续 Gower 使用：有序量级（2/1/0）= ordinal，
+# 二元/哑变量 = nominal（M1/M3 哑变量按二元变量处理，编码手册总则第 6 条）。
+
+HCD_FEATURES: List[Dict[str, Any]] = [
+    {
+        "code": "P1", "label": "P1 源点凸显", "group": "路径 P",
+        "kind": "value", "value_type": "nominal",
+        "options": [(1, "1 = 强制凸显源点"), (0, "0 = 源点可选")],
+        "standard": "1=动词语义强制凸显源点（离开义为语义核心，源点论元强制或高度常规）；"
+                    "0=源点可选（动词本身不编码源点，需介词 from 补充）",
+        "examples": "1：leave 离开义、depart、flee 逃离、bolt 逃奔；0：walk、run、wander",
+        "pitfall": "源点凸显≠出现 from 短语；看动词词根是否编码[离开]。"
+                   "scram=1（词根路径凸显），follow=0",
+    },
+    {
+        "code": "P2", "label": "P2 终点凸显", "group": "路径 P",
+        "kind": "value", "value_type": "nominal",
+        "options": [(1, "1 = 强制凸显终点"), (0, "0 = 终点可选")],
+        "standard": "1=动词语义强制凸显终点（抵达/进入/趋近为语义核心，终点论元强制或"
+                    "高度常规）；0=终点可选",
+        "examples": "1：arrive、enter、reach 类、come 趋近义；0：walk、amble、stroll",
+        "pitfall": "come 到达义=1，come 方式移动义=0——同词不同义位分开判",
+    },
+    {
+        "code": "P3", "label": "P3 事件有界性", "group": "路径 P",
+        "kind": "value", "value_type": "nominal",
+        "options": [(1, "1 = 有界达成"), (0, "0 = 无界持续")],
+        "standard": "1=有界达成（事件有自然终点，达成即完结，可加 in X time）；"
+                    "0=无界持续（可持续，可加 for X time）",
+        "examples": "1：arrive、enter、plunge 俯冲、drop 坠落；0：walk、wander、prowl 徘徊",
+        "pitfall": "方式动词多为 0；抵达/脱离类多为 1。jump 跳跃单次动作=1，dance 移动义=0",
+    },
+    {
+        "code": "P4", "label": "P4 轴向方向", "group": "路径 P",
+        "kind": "value", "value_type": "ordinal",
+        "options": [(2, "2 = 上行"), (1, "1 = 下行"), (0, "0 = 无垂直轴向")],
+        "standard": "2=上行（位移沿垂直轴向上）；1=下行；0=无垂直轴向（水平或方向中立）",
+        "examples": "2：ascend、climb 爬升、rise；1：descend、drop、plunge、fall 坠落；"
+                    "0：walk、run",
+        "pitfall": "fall 跌倒义（原地失稳）与 fall 坠落义（垂直位移）分开判；前者已剔除不在表内",
+    },
+    {
+        "code": "P5", "label": "P5 路径构型", "group": "路径 P",
+        "kind": "value", "value_type": "ordinal",
+        "options": [(2, "2 = 抵达/脱离"), (1, "1 = 趋近/穿行"), (0, "0 = 无界迂回/漫游")],
+        "standard": "2=抵达/脱离（终点导向，路径有明确端点）；1=趋近/穿行（路径经过某处，"
+                    "cross 类）；0=无界迂回/漫游（路径无确定端点）",
+        "examples": "2：arrive、enter、leave、flee；1：cross、wade、travel 行进义；"
+                    "0：wander、roam、meander、prowl",
+        "pitfall": "本项是路径凸显 vs 方式凸显的核心分类项，直接决定聚类第一层",
+    },
+    {
+        "code": "M1", "label": "M1 Figure 主体类型", "group": "主体 M1",
+        "kind": "dummy", "value_type": "nominal",
+        "subs": [
+            ("M1a", "M1a 主体 = 人"),
+            ("M1b", "M1b 主体 = 动物"),
+            ("M1c", "M1c 主体 = 交通工具"),
+            ("M1d", "M1d 主体 = 无生实体"),
+        ],
+        "standard": "按 OALD 释义+例句判断典型主体，可多选：a=人；b=动物；c=交通工具；"
+                    "d=无生实体（含自然物）",
+        "examples": "waddle=ab（人+企鹅/鸭）；taxi=c（飞机）；tumble=ad；gallop=b（马）为主",
+        "pitfall": "典型主体而非可能主体；交通工具含飞机/船/车；乘具旅行义（ride 乘坐）"
+                   "主体=人，介质另判",
+    },
+    {
+        "code": "M2", "label": "M2 运动情态", "group": "方式 M2",
+        "kind": "value", "value_type": "ordinal",
+        "options": [(2, "2 = 急速费力"), (1, "1 = 匀速常态"), (0, "0 = 轻快松弛")],
+        "standard": "2=急速费力（高速/用力/艰难）；1=匀速常态（中性速度）；"
+                    "0=轻快松弛（悠闲/轻缓/无目的）",
+        "examples": "2：rush、hurtle、tear、trudge（费力）；1：walk、travel；"
+                    "0：amble、saunter、mosey、flit",
+        "pitfall": "费力与急速同档（2）：trudge 沉重跋涉=2（费力）非 0；情态看释义中的"
+                   "速度/力度词",
+    },
+    {
+        "code": "M3", "label": "M3 运动介质/形态", "group": "介质 M3",
+        "kind": "dummy", "value_type": "nominal",
+        "subs": [
+            ("M3a", "M3a 介质 = 步行"),
+            ("M3b", "M3b 介质 = 飞行"),
+            ("M3c", "M3c 介质 = 滑行滚动"),
+            ("M3d", "M3d 介质 = 涉水"),
+        ],
+        "standard": "a=步行（含爬/跛/踮等地面步态）；b=飞行（空气介质）；"
+                    "c=滑行滚动（含冰/雪/水面滑行与轮子滚动）；d=涉水（水中推进）",
+        "examples": "a：walk、tiptoe、crawl；b：fly、flit、glide 翱翔；"
+                    "c：slide、ski、roll、taxi 滑行；d：swim、wade、paddle 划桨",
+        "pitfall": "paddle 划桨行舟=d（水中），paddle 涉水玩水=d；sled/toboggan=c；"
+                   "多介质并存（如 climb 步行+攀爬）可多选 a+c",
+    },
+    {
+        "code": "C1", "label": "C1 动因", "group": "动因 C",
+        "kind": "value", "value_type": "ordinal",
+        "options": [(2, "2 = 自主自发"), (1, "1 = 受迫逃离"), (0, "0 = 跟随依附")],
+        "standard": "2=自主自发意愿（主体自主动移）；1=受迫逃离（外力/危险驱动）；"
+                    "0=跟随依附（无自主路径，路径由跟随目标派生）",
+        "examples": "2：walk、travel、journey；1：flee、escape、bolt、scram（快走开=受迫）；"
+                    "0：follow、shadow、tail、track、pursue",
+        "pitfall": "本项专门分离依附追踪子范畴；escort/accompany 伴随类=2（自主）但注意"
+                   "其带客体；sleepwalk=特殊（无意识自主，建议 2 并备注）",
+    },
+    {
+        "code": "A", "label": "构式论元核验（仅核验，禁止参与聚类）", "group": "核验 A",
+        "kind": "dummy", "value_type": "nominal",
+        "subs": [
+            ("A1", "A1 终点 NP 强制"),
+            ("A2", "A2 路径必须 PP 实现"),
+            ("A3", "A3 主语 Figure 严格约束"),
+        ],
+        "standard": "仅核验列，不进聚类矩阵（规避循环论证——聚类完成后用于核验句法行为）："
+                    "A1=终点论元强制（不可省略，*enter 不能裸用）；A2=路径义位必须依赖介词"
+                    "短语实现（动词本身不编码路径方向）；A3=主语有严格语义约束"
+                    "（如 waddle 限摇摆步态主体、gallop 限马/四足）",
+        "examples": "A1：1=enter、reach；0=walk（可裸用）。A2：1=wander（依赖 around/about）；"
+                    "0=leave、enter（词根编码）。A3：1=gallop、waddle、tiptoe（限人足）；"
+                    "0=move、go、travel",
+        "pitfall": "A2 与 P1/P2 交叉核验：词根路径凸显词 A2 应=0；A3 与 M1 交叉核验："
+                   "A3=1 的词 M1 应较集中",
+    },
+]
+
+HCD_CODES: List[str] = []
+for _f in HCD_FEATURES:
+    if _f["kind"] == "dummy":
+        HCD_CODES.extend(code for code, _label in _f["subs"])
+    else:
+        HCD_CODES.append(_f["code"])
+
+# 进聚类矩阵的 15 列（P5 + M9 + C1）；A1-A3 仅核验（需求文档口径：三列全部仅核验）
+HCD_CLUSTERING_CODES = [c for c in HCD_CODES if not c.startswith("A")]
+HCD_FEATURE_TYPE: Dict[str, str] = {}
+for _f in HCD_FEATURES:
+    for _code in ([c for c, _ in _f["subs"]] if _f["kind"] == "dummy" else [_f["code"]]):
+        HCD_FEATURE_TYPE[_code] = _f["value_type"]
+
+# 编码手册总则（标注页注意事项展示用）
+HCD_CODEBOOK_PRINCIPLES = [
+    "一义一编码：严格以义位为单位标注，多义动词不同义项分开（climb 4 义位 4 行）。"
+    "不同标注者不得合并义项。",
+    "双证据原则：先 OALD 释义+配例，再核 enTenTen21 抽样行；冲突时备注栏写明分歧，"
+    "归边界案例。",
+    "边界义位单独标记：原型/边界标签仅用于事后对照聚类结果，不进入特征向量。",
+    "全程留档：标注条目、分歧备注、剔除记录统一存档，供两名标注者 IAA 一致性检验"
+    "（Krippendorff's α）。",
+    "聚类矩阵构成：P1-P5（5 列）+ M1a-d + M2 + M3a-d（9 列）+ C1（1 列）= 15 列进入 "
+    "Gower 距离；A1-A3 仅核验。",
+    "M1/M3 哑变量多选时，Gower 距离按二元变量处理（1=共有该属性）。",
+]
+
+# ============================================
+# 建表 SQL（模块自持，register_tables 挂入 mysql_db.CREATE_TABLES_SQL）
+# ============================================
+
+HCD_TABLES_SQL = [
+    """CREATE TABLE IF NOT EXISTS hcd_senses (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        verb VARCHAR(100) NOT NULL COMMENT '词目',
+        levin_class VARCHAR(64) NULL COMMENT 'Levin 类别，如 51.1 固有定向运动',
+        sense_index VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'OALD10 义项号',
+        sense_label VARCHAR(128) NOT NULL COMMENT '义位标签',
+        definition TEXT NULL COMMENT 'OALD10 释义',
+        example TEXT NULL COMMENT 'OALD10 典型例句',
+        status VARCHAR(8) NOT NULL DEFAULT '保留' COMMENT '保留 / 剔除',
+        reject_reason VARCHAR(32) NULL COMMENT '剔除原因类型（仅剔除行）',
+        membership VARCHAR(16) NULL COMMENT '原型成员 / 边界成员（编码表列）',
+        membership_note VARCHAR(255) NULL COMMENT '原型/边界括号内说明',
+        dual_evidence_note VARCHAR(500) NULL COMMENT '双证据备注（OALD 与语料分歧）',
+        source VARCHAR(16) NOT NULL DEFAULT 'import' COMMENT 'import / manual',
+        import_batch_id INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_hcd_senses (verb, sense_index, sense_label),
+        INDEX idx_hcd_senses_status (status),
+        INDEX idx_hcd_senses_verb (verb)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_feature_codings (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        sense_id INT NOT NULL,
+        feature_code VARCHAR(8) NOT NULL COMMENT 'P1..P5/M1a..M3d/C1/A1..A3',
+        value TINYINT NOT NULL DEFAULT 0 COMMENT '编码值 0/1/2',
+        in_clustering TINYINT(1) NOT NULL DEFAULT 1
+            COMMENT '是否进聚类矩阵（P/M/C=1，A 仅核验=0）',
+        coder_id INT NOT NULL COMMENT '标注者 users.id',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_hcd_codings (sense_id, feature_code, coder_id),
+        INDEX idx_hcd_codings_coder (coder_id),
+        CONSTRAINT fk_hcd_codings_sense FOREIGN KEY (sense_id)
+            REFERENCES hcd_senses(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_coding_versions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        sense_id INT NOT NULL,
+        coder_id INT NOT NULL COMMENT '编码归属人 users.id',
+        payload JSON NULL COMMENT '{"features": {P1:0,...}, "note": 双证据备注}',
+        editor_id INT NULL COMMENT '本次保存操作人（协同不隔离时可能与 coder 不同）',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_hcd_versions_sense (sense_id, coder_id),
+        CONSTRAINT fk_hcd_versions_sense FOREIGN KEY (sense_id)
+            REFERENCES hcd_senses(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_iaa_batches (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(128) NOT NULL COMMENT '批次名，如 论文试点抽样50',
+        sample_size INT NOT NULL DEFAULT 50,
+        seed INT NOT NULL DEFAULT 2026 COMMENT '分层随机抽样种子（可复现）',
+        sense_ids JSON NOT NULL COMMENT '抽样义位 id 清单（升序）',
+        coder_primary_id INT NOT NULL COMMENT '主标注者 users.id',
+        coder_second_id INT NULL
+            COMMENT '副标注者（NULL=首个在批次义位上落码的非主标注者自动绑定）',
+        status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / completed',
+        created_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_hcd_batches_status (status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_iaa_runs (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        batch_id INT NOT NULL,
+        overall_alpha DECIMAL(6,4) NULL COMMENT '逐特征 α 的均值（不可算的跳过）',
+        per_feature JSON NULL COMMENT '{"P1":0.82,...}',
+        conflicts JSON NULL COMMENT '[{sense_id, verb, sense_label, code, values}]',
+        n_coders INT NOT NULL DEFAULT 0,
+        n_units INT NOT NULL DEFAULT 0,
+        passed TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'overall_alpha >= 0.7',
+        computed_by INT NULL,
+        computed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_hcd_runs_batch (batch_id),
+        CONSTRAINT fk_hcd_runs_batch FOREIGN KEY (batch_id)
+            REFERENCES hcd_iaa_batches(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_import_batches (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        filename VARCHAR(255) NOT NULL,
+        kind VARCHAR(16) NOT NULL COMMENT 'screening / coding',
+        sha256 CHAR(64) NULL,
+        rows_total INT NOT NULL DEFAULT 0,
+        rows_ok INT NOT NULL DEFAULT 0,
+        rows_rejected INT NOT NULL DEFAULT 0,
+        detail JSON NULL COMMENT '导入报告（保留/剔除/更新/插入计数等）',
+        imported_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+]
+
+
+def ensure_hcd_tables() -> bool:
+    """幂等自持建表（页面/导入首次使用前调用；失败返回 False 不抛——降级纪律）。"""
+    try:
+        with get_db_cursor() as cursor:
+            for sql in HCD_TABLES_SQL:
+                cursor.execute(sql)
+        return True
+    except Exception as e:
+        logger.error(f"ensure_hcd_tables failed: {e}")
+        return False
+
+
+def register_tables() -> None:
+    """把 6 张表注册进 mysql_db 的建表清单（init_database 前调用一次）。
+
+    与 category_study.register_tables 同机制：建表 SQL 单一来源在本模块，
+    mysql_db 反向 import 会成环，故由 init_database 显式调用本函数追加。
+    """
+    from src import mysql_db
+    for sql in HCD_TABLES_SQL:
+        table_name = sql.split("CREATE TABLE IF NOT EXISTS ")[1].split(" ")[0]
+        existing = [s for s in mysql_db.CREATE_TABLES_SQL
+                    if f"CREATE TABLE IF NOT EXISTS {table_name} " in s
+                    or f"CREATE TABLE IF NOT EXISTS {table_name} (" in s]
+        if not existing:
+            mysql_db.CREATE_TABLES_SQL.append(sql)
+
+
+# ============================================
+# 义位池：导入落库与查询
+# ============================================
+
+def record_import_batch(filename: str, kind: str, sha256: Optional[str],
+                        rows_total: int, rows_ok: int, rows_rejected: int,
+                        detail: Optional[dict], imported_by: Optional[int]) -> Optional[int]:
+    """登记一次导入台账（失败返回 None，不阻断导入主流程）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO hcd_import_batches
+                   (filename, kind, sha256, rows_total, rows_ok, rows_rejected,
+                    detail, imported_by)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                (filename[:255], kind, sha256, rows_total, rows_ok, rows_rejected,
+                 json.dumps(detail, ensure_ascii=False) if detail else None,
+                 imported_by),
+            )
+            cursor.execute("SELECT LAST_INSERT_ID() AS id")
+            return int(cursor.fetchone()["id"])
+    except Exception as e:
+        logger.error(f"record_import_batch failed: {e}")
+        return None
+
+
+def upsert_senses(senses: List[Dict[str, Any]],
+                  import_batch_id: Optional[int] = None) -> Dict[str, int]:
+    """按自然键 (verb, sense_index, sense_label) upsert 义位池。
+
+    判定口径：**新插入行**带文件里的 status / reject_reason；**已存在行只更新
+    元数据**（levin_class / definition / example / membership / 备注），不覆盖
+    status —— 平台内的人工甄别翻转优先于文件初判（重导入安全）。
+
+    Returns:
+        {"inserted": n, "updated": n, "unchanged": n}（rowcount 口径：
+        1=插入、2=有变更更新、0=无变更）。
+    """
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0}
+    try:
+        with get_db_cursor() as cursor:
+            for s in senses:
+                cursor.execute(
+                    """INSERT INTO hcd_senses
+                       (verb, levin_class, sense_index, sense_label, definition,
+                        example, status, reject_reason, membership, membership_note,
+                        dual_evidence_note, source, import_batch_id)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'import', %s)
+                       ON DUPLICATE KEY UPDATE
+                         levin_class = VALUES(levin_class),
+                         definition = VALUES(definition),
+                         example = VALUES(example),
+                         membership = VALUES(membership),
+                         membership_note = VALUES(membership_note),
+                         dual_evidence_note = VALUES(dual_evidence_note),
+                         import_batch_id = VALUES(import_batch_id)""",
+                    (s["verb"], s.get("levin_class"), s["sense_index"],
+                     s["sense_label"], s.get("definition"), s.get("example"),
+                     s.get("status", "保留"), s.get("reject_reason"),
+                     s.get("membership"), s.get("membership_note"),
+                     s.get("dual_evidence_note"), import_batch_id),
+                )
+                rc = int(cursor.rowcount)
+                if rc == 1:
+                    counts["inserted"] += 1
+                elif rc == 2:
+                    counts["updated"] += 1
+                else:
+                    counts["unchanged"] += 1
+        return counts
+    except Exception as e:
+        logger.error(f"upsert_senses failed: {e}")
+        raise
+
+
+def get_pool_stats() -> Dict[str, int]:
+    """义位池统计（页面 metrics 行；数据库不可用全 0 降级）。"""
+    stats = {"total": 0, "kept": 0, "rejected": 0, "coded": 0}
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT status, COUNT(*) AS n FROM hcd_senses GROUP BY status""")
+            for row in cursor.fetchall():
+                stats["total"] += int(row["n"])
+                if row["status"] == "保留":
+                    stats["kept"] = int(row["n"])
+                elif row["status"] == "剔除":
+                    stats["rejected"] = int(row["n"])
+            cursor.execute(
+                """SELECT COUNT(DISTINCT sense_id) AS n FROM hcd_feature_codings""")
+            stats["coded"] = int(cursor.fetchone()["n"] or 0)
+        return stats
+    except Exception as e:
+        logger.debug(f"get_pool_stats failed: {e}")
+        return stats
+
+
+def list_senses(status: Optional[str] = None, levin: Optional[str] = None,
+                keyword: Optional[str] = None,
+                limit: int = 2000) -> List[Dict[str, Any]]:
+    """义位池明细（甄别工作台；按词目+义项号稳定排序）。"""
+    sql = ("SELECT id, verb, levin_class, sense_index, sense_label, definition, "
+           "example, status, reject_reason, membership, membership_note, "
+           "dual_evidence_note, source FROM hcd_senses WHERE 1=1")
+    params: List[Any] = []
+    if status:
+        sql += " AND status = %s"
+        params.append(status)
+    if levin:
+        sql += " AND levin_class = %s"
+        params.append(levin)
+    if keyword:
+        sql += " AND (verb LIKE %s OR sense_label LIKE %s)"
+        params.extend([f"%{keyword}%", f"%{keyword}%"])
+    sql += " ORDER BY verb, sense_index, sense_label LIMIT %s"
+    params.append(int(limit))
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(sql, params)
+            return list(cursor.fetchall())
+    except Exception as e:
+        logger.error(f"list_senses failed: {e}")
+        return []
+
+
+def get_sense(sense_id: int) -> Optional[Dict[str, Any]]:
+    """单条义位（标注工作台义位卡）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT id, verb, levin_class, sense_index, sense_label,
+                          definition, example, status, reject_reason, membership,
+                          membership_note, dual_evidence_note
+                   FROM hcd_senses WHERE id = %s""",
+                (int(sense_id),),
+            )
+            return cursor.fetchone()
+    except Exception as e:
+        logger.error(f"get_sense failed: {e}")
+        return None
+
+
+def get_senses_by_ids(ids: List[int]) -> List[Dict[str, Any]]:
+    """按 id 批量取义位（批次覆盖统计用；保持入参顺序失败降级返回 []）。"""
+    if not ids:
+        return []
+    try:
+        with get_db_cursor() as cursor:
+            placeholders = ",".join(["%s"] * len(ids))
+            cursor.execute(
+                f"""SELECT id, verb, levin_class, sense_index, sense_label, status
+                    FROM hcd_senses WHERE id IN ({placeholders})""",
+                [int(i) for i in ids],
+            )
+            return list(cursor.fetchall())
+    except Exception as e:
+        logger.error(f"get_senses_by_ids failed: {e}")
+        return []
+
+
+def list_levin_classes() -> List[str]:
+    """Levin 类别去重清单（过滤器选项；失败返回 []）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT DISTINCT levin_class FROM hcd_senses
+                   WHERE levin_class IS NOT NULL ORDER BY levin_class""")
+            return [r["levin_class"] for r in cursor.fetchall() if r["levin_class"]]
+    except Exception as e:
+        logger.debug(f"list_levin_classes failed: {e}")
+        return []
+
+
+def update_sense_judgment(sense_id: int, status: str,
+                          reject_reason: Optional[str]) -> bool:
+    """甄别判定翻转（保留/剔除 + 剔除原因；保留行清空原因）。"""
+    if status not in ("保留", "剔除"):
+        return False
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """UPDATE hcd_senses SET status = %s, reject_reason = %s
+                   WHERE id = %s""",
+                (status, reject_reason if status == "剔除" else None, int(sense_id)),
+            )
+        return True
+    except Exception as e:
+        logger.error(f"update_sense_judgment failed: {e}")
+        return False
+
+
+def update_sense_metadata(verb: str, sense_index: str, sense_label: str,
+                          membership: Optional[str],
+                          membership_note: Optional[str],
+                          dual_evidence_note: Optional[str]) -> bool:
+    """按自然键更新编码表携带的元数据（原型/边界成员 + 双证据备注）。
+
+    编码表导入专用：义位不在池中时返回 False（编码表是保留清单的投影，
+    缺行说明池未导入或键不一致，由调用方在报告里列出，不静默插入）。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """UPDATE hcd_senses
+                   SET membership = %s, membership_note = %s,
+                       dual_evidence_note = %s
+                   WHERE verb = %s AND sense_index = %s AND sense_label = %s""",
+                (membership, membership_note, dual_evidence_note,
+                 verb, sense_index, sense_label),
+            )
+            return int(cursor.rowcount) > 0
+    except Exception as e:
+        logger.error(f"update_sense_metadata failed: {e}")
+        return False
+
+
+# ============================================
+# 特征编码：保存 / 查询 / 覆盖统计
+# ============================================
+
+def _validate_payload(payload: Dict[str, Any]) -> Optional[str]:
+    """编码 payload 校验（data 层防线，页面另有交互约束）。
+
+    payload 形如 {"features": {P1: 1, ...}, "note": "..."}；features 必须恰好
+    覆盖 18 项、值域 0-2。返回错误说明或 None。
+    """
+    features = payload.get("features")
+    if not isinstance(features, dict):
+        return "缺少 features 字段"
+    for code in HCD_CODES:
+        if code not in features:
+            return f"缺少特征 {code}"
+        v = features[code]
+        if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 2:
+            return f"特征 {code} 取值非法: {v!r}"
+    for code in features:
+        if code not in HCD_CODES:
+            return f"未知特征码 {code}"
+    note = payload.get("note")
+    if note is not None and not isinstance(note, str):
+        return "note 须为字符串"
+    return None
+
+
+def save_coding(sense_id: int, coder_id: int, payload: Dict[str, Any],
+                editor_id: Optional[int] = None) -> bool:
+    """保存一条义位的完整 18 项编码（覆盖更新）+ 版本快照留痕。
+
+    事务口径（autocommit=False）：18 行 upsert 与版本快照同事务，快照失败
+    整体回滚 —— 「平台留存每一条修改版本记录」不留缺口。
+    """
+    err = _validate_payload(payload)
+    if err:
+        logger.warning(f"save_coding 校验失败 (sense={sense_id}): {err}")
+        return False
+    features = payload["features"]
+    note = payload.get("note") or None
+    version_payload = {"features": features, "note": note}
+    try:
+        with get_db_cursor(autocommit=False) as cursor:
+            for code in HCD_CODES:
+                cursor.execute(
+                    """INSERT INTO hcd_feature_codings
+                       (sense_id, feature_code, value, in_clustering, coder_id)
+                       VALUES (%s, %s, %s, %s, %s)
+                       ON DUPLICATE KEY UPDATE value = VALUES(value),
+                         in_clustering = VALUES(in_clustering)""",
+                    (int(sense_id), code, int(features[code]),
+                     0 if code.startswith("A") else 1, int(coder_id)),
+                )
+            cursor.execute(
+                """INSERT INTO hcd_coding_versions
+                   (sense_id, coder_id, payload, editor_id)
+                   VALUES (%s, %s, %s, %s)""",
+                (int(sense_id), int(coder_id),
+                 json.dumps(version_payload, ensure_ascii=False), editor_id),
+            )
+        return True
+    except Exception as e:
+        logger.error(f"save_coding failed (sense={sense_id}, coder={coder_id}): {e}")
+        return False
+
+
+def get_coding(sense_id: int, coder_id: int) -> Dict[str, Any]:
+    """某标注者对某义位的当前编码 {"features": {...}, "note": str|None}。
+
+    note 取自该 (sense, coder) 最新版本快照（版本表为编码级备注的存储位）。
+    无编码返回空 features dict。
+    """
+    out: Dict[str, Any] = {"features": {}, "note": None}
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT feature_code, value FROM hcd_feature_codings
+                   WHERE sense_id = %s AND coder_id = %s""",
+                (int(sense_id), int(coder_id)),
+            )
+            for row in cursor.fetchall():
+                out["features"][row["feature_code"]] = int(row["value"])
+            cursor.execute(
+                """SELECT payload FROM hcd_coding_versions
+                   WHERE sense_id = %s AND coder_id = %s
+                   ORDER BY id DESC LIMIT 1""",
+                (int(sense_id), int(coder_id)),
+            )
+            row = cursor.fetchone()
+            if row and row.get("payload"):
+                try:
+                    p = row["payload"]
+                    p = json.loads(p) if isinstance(p, str) else p
+                    out["note"] = p.get("note")
+                except (TypeError, ValueError):
+                    pass
+        return out
+    except Exception as e:
+        logger.error(f"get_coding failed: {e}")
+        return out
+
+
+def list_coding_versions(sense_id: int, coder_id: int,
+                         limit: int = 10) -> List[Dict[str, Any]]:
+    """某 (义位, 标注者) 的版本快照（新版在前；payload 反序列化）。
+
+    editor 只回 id 不 join users 表 —— 本模块自持 6 表（沙箱/新库无 users
+    也能用），展示名由页面层经 users_db.list_users 解析。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT id, payload, created_at, editor_id
+                   FROM hcd_coding_versions
+                   WHERE sense_id = %s AND coder_id = %s
+                   ORDER BY id DESC LIMIT %s""",
+                (int(sense_id), int(coder_id), int(limit)),
+            )
+            rows = list(cursor.fetchall())
+            for r in rows:
+                if isinstance(r.get("payload"), str):
+                    try:
+                        r["payload"] = json.loads(r["payload"])
+                    except (TypeError, ValueError):
+                        pass
+            return rows
+    except Exception as e:
+        logger.error(f"list_coding_versions failed: {e}")
+        return []
+
+
+def count_coded_senses(coder_id: Optional[int] = None,
+                       sense_ids: Optional[List[int]] = None) -> int:
+    """已编码义位数（可按标注者过滤、可限定在批次抽样清单内）。"""
+    sql = "SELECT COUNT(DISTINCT sense_id) AS n FROM hcd_feature_codings WHERE 1=1"
+    params: List[Any] = []
+    if coder_id is not None:
+        sql += " AND coder_id = %s"
+        params.append(int(coder_id))
+    if sense_ids:
+        placeholders = ",".join(["%s"] * len(sense_ids))
+        sql += f" AND sense_id IN ({placeholders})"
+        params.extend(int(i) for i in sense_ids)
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(sql, params)
+            return int(cursor.fetchone()["n"] or 0)
+    except Exception as e:
+        logger.debug(f"count_coded_senses failed: {e}")
+        return 0
+
+
+def get_coded_sense_ids(coder_id: int) -> List[int]:
+    """某标注者已编码的义位 id 清单（标注台「仅看未标」过滤用）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT DISTINCT sense_id FROM hcd_feature_codings WHERE coder_id = %s",
+                (int(coder_id),),
+            )
+            return [int(r["sense_id"]) for r in cursor.fetchall()]
+    except Exception as e:
+        logger.debug(f"get_coded_sense_ids failed: {e}")
+        return []
+
+
+# ============================================
+# 分层抽样（纯函数，确定性）
+# ============================================
+
+def sample_senses(senses: List[Dict[str, Any]], size: int,
+                  seed: int = 2026) -> List[int]:
+    """按 Levin 类别分层随机抽取 size 个义位 id（round-robin 跨层均匀）。
+
+    确定性：同输入 + 同 seed 恒同输出（random.Random(seed) 独立实例，
+    组内 shuffle、跨层按类名字典序轮转）。抽样清单落库留档 → 论文可复现。
+    """
+    if size <= 0 or not senses:
+        return []
+    rng = random.Random(int(seed))
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for s in senses:
+        groups.setdefault(str(s.get("levin_class") or "未分类"), []).append(s)
+    names = sorted(groups)
+    for name in names:
+        group = groups[name]
+        group.sort(key=lambda s: (str(s.get("verb") or ""),
+                                  str(s.get("sense_index") or ""),
+                                  str(s.get("sense_label") or "")))
+        rng.shuffle(group)
+    picked: List[Dict[str, Any]] = []
+    while len(picked) < min(size, len(senses)):
+        for name in names:
+            if groups[name] and len(picked) < size:
+                picked.append(groups[name].pop())
+    return sorted(int(s["id"]) for s in picked)
+
+
+# ============================================
+# 抽样批次与信度运行
+# ============================================
+
+def create_iaa_batch(name: str, sample_size: int, seed: int,
+                     coder_primary_id: int, coder_second_id: Optional[int],
+                     created_by: Optional[int] = None) -> Optional[int]:
+    """创建抽样批次：对当前保留义位做分层抽样并落库。失败返回 None。"""
+    retained = list_senses(status="保留")
+    ids = sample_senses(retained, int(sample_size), int(seed))
+    if not ids:
+        logger.warning("create_iaa_batch: 保留义位为空，无法抽样")
+        return None
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO hcd_iaa_batches
+                   (name, sample_size, seed, sense_ids, coder_primary_id,
+                    coder_second_id, created_by)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                (name[:128], int(sample_size), int(seed),
+                 json.dumps(ids), int(coder_primary_id),
+                 int(coder_second_id) if coder_second_id else None, created_by),
+            )
+            cursor.execute("SELECT LAST_INSERT_ID() AS id")
+            return int(cursor.fetchone()["id"])
+    except Exception as e:
+        logger.error(f"create_iaa_batch failed: {e}")
+        return None
+
+
+def _parse_batch_sense_ids(batch: Dict[str, Any]) -> List[int]:
+    raw = batch.get("sense_ids")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = []
+    return [int(i) for i in (raw or [])]
+
+
+def get_iaa_batch(batch_id: int) -> Optional[Dict[str, Any]]:
+    """单批次明细（sense_ids 反序列化为 int 清单）。
+
+    不 join users 表（本模块自持 6 表，沙箱/新库无 users 也可用）——
+    标注者展示名由页面层经 users_db.list_users 解析。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT b.* FROM hcd_iaa_batches b WHERE b.id = %s",
+                (int(batch_id),),
+            )
+            row = cursor.fetchone()
+            if row:
+                row["sense_id_list"] = _parse_batch_sense_ids(row)
+            return row
+    except Exception as e:
+        logger.error(f"get_iaa_batch failed: {e}")
+        return None
+
+
+def list_iaa_batches() -> List[Dict[str, Any]]:
+    """全部批次（含主/副标注者覆盖数；降级返回 []）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT b.id, b.name, b.sample_size, b.seed, b.sense_ids,
+                          b.coder_primary_id, b.coder_second_id, b.status,
+                          b.created_at, b.created_by
+                   FROM hcd_iaa_batches b
+                   ORDER BY b.id DESC""")
+            rows = list(cursor.fetchall())
+        for r in rows:
+            ids = _parse_batch_sense_ids(r)
+            r["n_sample"] = len(ids)
+            r["primary_coded"] = count_coded_senses(r["coder_primary_id"], ids)
+            if r["coder_second_id"]:
+                r["second_coded"] = count_coded_senses(r["coder_second_id"], ids)
+            else:
+                r["second_coded"] = 0
+        return rows
+    except Exception as e:
+        logger.error(f"list_iaa_batches failed: {e}")
+        return []
+
+
+def auto_bind_second_coder(batch_id: int, primary_id: int) -> Optional[int]:
+    """副标注者自动绑定：批次义位上首个落码的非主标注者（NULL 时才绑定）。
+
+    协同不隔离口径：第二人无需预先指定，登录平台在②里补标抽样义位即绑定。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT coder_second_id FROM hcd_iaa_batches WHERE id = %s",
+                (int(batch_id),),
+            )
+            row = cursor.fetchone()
+            if not row or row["coder_second_id"] is not None:
+                return row["coder_second_id"] if row else None
+            # sense_ids 是 JSON 数组，SQL 侧 IN 不了 —— 应用层取批次清单再查
+            batch = get_iaa_batch(batch_id)
+            ids = batch["sense_id_list"] if batch else []
+            if not ids:
+                return None
+            placeholders = ",".join(["%s"] * len(ids))
+            cursor.execute(
+                f"""SELECT DISTINCT coder_id FROM hcd_feature_codings
+                    WHERE coder_id != %s AND sense_id IN ({placeholders})
+                    ORDER BY coder_id LIMIT 1""",
+                [int(primary_id)] + ids,
+            )
+            cand = cursor.fetchone()
+            if not cand:
+                return None
+            second = int(cand["coder_id"])
+            cursor.execute(
+                """UPDATE hcd_iaa_batches SET coder_second_id = %s
+                   WHERE id = %s AND coder_second_id IS NULL""",
+                (second, int(batch_id)),
+            )
+            return second
+    except Exception as e:
+        logger.error(f"auto_bind_second_coder failed: {e}")
+        return None
+
+
+def compute_batch_reliability(batch_id: int,
+                              computed_by: Optional[int] = None) -> Dict[str, Any]:
+    """对一批次运行 Krippendorff's α 并落库（复用 reliability.compute_alpha）。
+
+    口径与 reliability.run_reliability 一致：逐特征按其 value_type 算 α
+    （P4/P5/M2/C1=ordinal，其余 nominal），overall = 可算特征 α 的均值；
+    核验列 A1-A3 同样参与信度（in_clustering 是 Gower 列范围，不约束 IAA）。
+
+    Returns:
+        {ok, overall_alpha, per_feature, conflicts, n_coders, n_units, passed,
+         second_id, error?}。副标注者未绑定/无编码时不落库。
+    """
+    result: Dict[str, Any] = {
+        "ok": False, "overall_alpha": None, "per_feature": {},
+        "conflicts": [], "n_coders": 0, "n_units": 0,
+        "passed": False, "second_id": None,
+    }
+    batch = get_iaa_batch(batch_id)
+    if not batch:
+        result["error"] = "批次不存在"
+        return result
+    ids = batch["sense_id_list"]
+    primary = int(batch["coder_primary_id"])
+    second = batch["coder_second_id"]
+    if second is None:
+        second = auto_bind_second_coder(int(batch_id), primary)
+    result["second_id"] = second
+    if second is None:
+        result["error"] = "副标注者尚未在抽样义位上落码（先在②语义特征标注补标）"
+        return result
+
+    # 读两套编码：sense_id → coder_id → {code: value}
+    by_sense: Dict[int, Dict[int, Dict[str, int]]] = {}
+    try:
+        with get_db_cursor() as cursor:
+            placeholders = ",".join(["%s"] * len(ids))
+            cursor.execute(
+                f"""SELECT sense_id, coder_id, feature_code, value
+                    FROM hcd_feature_codings
+                    WHERE coder_id IN (%s, %s) AND sense_id IN ({placeholders})""",
+                [primary, second] + ids,
+            )
+            for row in cursor.fetchall():
+                by_sense.setdefault(int(row["sense_id"]), {}).setdefault(
+                    int(row["coder_id"]), {})[row["feature_code"]] = int(row["value"])
+    except Exception as e:
+        result["error"] = f"编码读取失败: {e}"
+        return result
+
+    # 惰性导入信度引擎（避免 hcd_db 顶层拖入 reliability 全链依赖）
+    from src.reliability import compute_alpha
+
+    per_feature: Dict[str, Optional[float]] = {}
+    conflicts: List[Dict[str, Any]] = []
+    senses = {int(s["id"]): s for s in get_senses_by_ids(ids)}
+    for code in HCD_CODES:
+        units: Dict[int, Dict[int, int]] = {}
+        for sid, by_coder in by_sense.items():
+            for coder, feats in by_coder.items():
+                if code in feats:
+                    units.setdefault(sid, {})[coder] = feats[code]
+        per_feature[code] = compute_alpha(units, HCD_FEATURE_TYPE.get(code, "nominal"))
+        for sid, values in units.items():
+            if len(values) >= 2 and len(set(values.values())) > 1:
+                s = senses.get(sid, {})
+                conflicts.append({
+                    "sense_id": sid,
+                    "verb": s.get("verb"),
+                    "sense_label": s.get("sense_label"),
+                    "code": code,
+                    "values": {str(c): v for c, v in sorted(values.items())},
+                })
+
+    computed = [a for a in per_feature.values() if a is not None]
+    overall = round(sum(computed) / len(computed), 6) if computed else None
+    result.update({
+        "ok": True,
+        "overall_alpha": overall,
+        "per_feature": per_feature,
+        "conflicts": conflicts,
+        "n_coders": 2,
+        "n_units": len(by_sense),
+        "passed": overall is not None and overall >= LOW_ALPHA_THRESHOLD,
+    })
+
+    # 落库（失败不影响页面展示，仅少一条历史）
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO hcd_iaa_runs
+                   (batch_id, overall_alpha, per_feature, conflicts, n_coders,
+                    n_units, passed, computed_by)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                (int(batch_id), overall,
+                 json.dumps(per_feature, ensure_ascii=False),
+                 json.dumps(conflicts, ensure_ascii=False),
+                 2, len(by_sense), 1 if result["passed"] else 0, computed_by),
+            )
+    except Exception as e:
+        logger.error(f"record iaa run failed: {e}")
+    return result
+
+
+def list_iaa_runs(batch_id: int, limit: int = 20) -> List[Dict[str, Any]]:
+    """批次的信度运行历史（新在前）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT id, overall_alpha, per_feature, conflicts, n_coders,
+                          n_units, passed, computed_by, computed_at
+                   FROM hcd_iaa_runs WHERE batch_id = %s
+                   ORDER BY id DESC LIMIT %s""",
+                (int(batch_id), int(limit)),
+            )
+            rows = list(cursor.fetchall())
+        for r in rows:
+            for key in ("per_feature", "conflicts"):
+                if isinstance(r.get(key), str):
+                    try:
+                        r[key] = json.loads(r[key])
+                    except (TypeError, ValueError):
+                        pass
+        return rows
+    except Exception as e:
+        logger.error(f"list_iaa_runs failed: {e}")
+        return []
+
+
+def latest_passed_run(batch_id: int) -> Optional[Dict[str, Any]]:
+    """批次最近一次达标运行（导出闸门；无则 None）。"""
+    for run in list_iaa_runs(batch_id, limit=50):
+        if run.get("passed"):
+            return run
+    return None
+
+
+# ============================================
+# 最终特征矩阵导出
+# ============================================
+
+def get_matrix_rows(coder_id: int) -> List[Dict[str, Any]]:
+    """某标注者的完整编码矩阵行（保留义位 × 18 列宽表 + 元数据）。
+
+    行序与编码表一致（词目 → 义项号）；未编码的特征缺省不出现，由页面导出时
+    补 0 前先行提示未标完成。note（双证据备注）取最新版本快照。
+    """
+    rows = list_senses(status="保留")
+    if not rows:
+        return []
+    ids = [int(r["id"]) for r in rows]
+    notes: Dict[int, Optional[str]] = {}
+    try:
+        with get_db_cursor() as cursor:
+            placeholders = ",".join(["%s"] * len(ids))
+            cursor.execute(
+                f"""SELECT sense_id, feature_code, value
+                    FROM hcd_feature_codings
+                    WHERE coder_id = %s AND sense_id IN ({placeholders})""",
+                [int(coder_id)] + ids,
+            )
+            features: Dict[int, Dict[str, int]] = {}
+            for row in cursor.fetchall():
+                features.setdefault(int(row["sense_id"]), {})[
+                    row["feature_code"]] = int(row["value"])
+            cursor.execute(
+                """SELECT v.sense_id, v.payload FROM hcd_coding_versions v
+                    JOIN (SELECT sense_id, MAX(id) AS mid FROM hcd_coding_versions
+                          WHERE coder_id = %s GROUP BY sense_id) latest
+                    ON v.sense_id = latest.sense_id AND v.id = latest.mid""",
+                (int(coder_id),),
+            )
+            for row in cursor.fetchall():
+                p = row.get("payload")
+                if isinstance(p, str):
+                    try:
+                        p = json.loads(p)
+                    except (TypeError, ValueError):
+                        p = {}
+                if isinstance(p, dict):
+                    notes[int(row["sense_id"])] = p.get("note")
+        for r in rows:
+            sid = int(r["id"])
+            r["features"] = features.get(sid, {})
+            r["coding_note"] = notes.get(sid)
+        return rows
+    except Exception as e:
+        logger.error(f"get_matrix_rows failed: {e}")
+        return []
