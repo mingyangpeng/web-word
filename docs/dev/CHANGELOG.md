@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2026-11-19 · 批次 66-cont②：hotfix「知识图谱不显示词」真根因——batch61 双语替换把 VIEW_DETAIL 译文写破（浏览器端到端实证）
+
+- **真根因（浏览器实测抓出，prune 修复只是其一）**：生成的图谱内联脚本（942KB）存在 JS 语法错误——graph_export.py 翻译键 `"VIEW_DETAIL": ">查看详情</button>'"` 把模板尾巴 `</button>'` 整段包进译文，而模板 1219 行又自带 `>__T_VIEW_DETAIL__</button>` 尾巴 → 替换后字符串破裂（`'</button>'</button>'`）→ **整段脚本解析失败不执行** → vis 网络不创建 → 画布空白。batch61 双语化上线即坏，prune 跨家族互删是叠加的第二问题
+- **诊断链**（IAB 浏览器逐层取证）：metrics/词簇面板渲染 ✓ 但画布空 → iframe 内 `typeof vis/network/RAW_NODES` 全 undefined → 动态注入标记脚本不执行（文档脚本整体失效）→ 顶层打开同文件复现 → vm.Script 定位 graph_inline.js:343 语法错误 → 追源 graph_export.py:147 译文值
+- **修复**：zh/en 两处 VIEW_DETAIL 值改为纯文案（`查看详情` / `View Details`——模板尾巴已有 `</button>`）；TEMPLATE_VERSION 25→26（指纹变 → 产物重生成）；重生成后 Node vm.Script 语法校验通过
+- **浏览器复验**（IAB 实证）：重新打开图谱页 → **画布 12 词簇全部显形**（171 个节点粒子徽章、彩色簇球、词簇勾选列表带计数）——用户报的 bug ② 修复实证闭环
+- 全量 **3278 passed / 0 failed**（hotfix 后全量已跑；测试用户/临时实例已清理）
+
 ## 2026-11-19 · 批次 66-cont：hotfix「记住我」cookie 静默写不上——components.html 1.57 废弃改 st.iframe（浏览器端到端实证）
 
 - **用户实测仍掉登录的根因**：cookie 桥用了 `components.html`——Streamlit 1.57 该 API 已废弃（每渲染 DeprecationWarning），桥脚本**不再渲染执行**，cookie 静默写不上（batch64 的修复通道选错；项目自己在 section_dock.py:34-35 早有记录并已迁 `st.iframe`，本处漏跟）

@@ -73,7 +73,7 @@ def _esc_js(text: Any) -> str:
 # 但数据没变」时 URL 不变 —— 浏览器和 Streamlit 都认为文件没换，页面继续跑旧渲染
 # 逻辑，改了前端却看不到任何变化，而且重启进程也不一定有用（磁盘上还是旧文件）。
 # 把版本号并进指纹后，改模板即产生新 URL，旧文件被自动清理。
-TEMPLATE_VERSION = 25  # 批次 61 双语化（legend 图例双语映射）（文案改动必须 bump 版本换指纹，见 data_fingerprint）
+TEMPLATE_VERSION = 26  # 批次 61 双语化（legend 图例双语映射）（文案改动必须 bump 版本换指纹，见 data_fingerprint）
 
 
 # ============================================
@@ -144,7 +144,7 @@ _UI = {
         "NEEDS_REVIEW2": "'（《义项判定标准》第 45 段）'",
         "JUDGE_ROW": "plainRow('判定理由', d.judge_reason)",
         "DEGREE_K": "<span class=\"k\">近义边数</span>",
-        "VIEW_DETAIL": ">查看详情</button>'",
+        "VIEW_DETAIL": "查看详情",
         "SEC_NOTES": "sec('备注 / 收藏')",
         "NOTE_PH": "placeholder=\"写下你的备注…\"",
         "LOCAL_NOTE": "收藏与备注保存在本机浏览器",
@@ -268,7 +268,7 @@ _UI = {
         "NEEDS_REVIEW2": "'(Sense Criteria §45)'",
         "JUDGE_ROW": "plainRow(T.judge_reason, d.judge_reason)",
         "DEGREE_K": "<span class=\"k\">Synonym Edges</span>",
-        "VIEW_DETAIL": ">View Details</button>'",
+        "VIEW_DETAIL": "View Details",
         "SEC_NOTES": "sec(T.notes_fav)",
         "NOTE_PH": "placeholder=\"Write your note…\"",
         "LOCAL_NOTE": "Favourites and notes are stored in this browser",

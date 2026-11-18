@@ -97,7 +97,7 @@ MYSQL_HOST=127.0.0.1 pytest                        # 真库集成段即真跑
 
 | # | 检查项 | 方法 |
 |---|--------|------|
-| 1 | 全页可用 | 侧边栏 17 页逐页点击（或用 tests/test_review_regression.py AppTest 矩阵） |
+| 1 | 全页可用 | 侧边栏 18 页逐页点击（或用 tests/test_review_regression.py AppTest 矩阵） |
 | 2 | AI 功能 | 搜索 run → 六卡片出全 → 以句搜义输入一句话 → 最近邻出结果 |
 | 3 | 撰写→审校→终裁→出版 | 走一遍编纂链（需 ≥2 账号：编纂员＋审校） |
 | 4 | 权限隔离 | viewer 账号登录确认不可见管理区 |

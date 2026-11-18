@@ -85,7 +85,7 @@ git clone <repo-url> && cd web-word
 ```
 web-word/
 ├── src/                        # 应用源码
-│   ├── app.py                  # Streamlit 主应用（十七页：查阅/建模/分析/编纂/AI 协作/
+│   ├── app.py                  # Streamlit 主应用（十八页：查阅/建模/分析/编纂/AI 协作/
 │   │                           #   词典管理/系统管理，按角色过滤；PAGE_KEYS=17 单一事实源在 page_guides.py）
 │   ├── cluster_analysis.py     # 谱系树（Gower+average）与 medoid 典型性三级排序
 │   ├── template_engine.py      # 释义模板引擎（母图式提炼 + 槽位实例化 + 批量导出）
@@ -628,7 +628,7 @@ zh_dict / media_db / writing_db / lexical_db / llm_providers_db / registry_db �
 ### 注意事项
 
 - 三页均按角色过滤：未登录/`viewer` 可见只读视图，`annotator` 起可见完整功能
-  （与十七页权限矩阵一致，见 `src/app.py` `_PAGE_ACCESS`）。
+  （与十八页权限矩阵一致，见 `src/app.py` `_PAGE_ACCESS`）。
 - 母图式提炼只对**已编码**义位生效：编码矩阵为空时页面提示先完成标注/灌库。
 - 以句搜义的结果是**最近邻候选而非权威判定**——义位准入仍以论文 §3 的判定链为准；
   「AI 增强」开关开启后查询会调用 LLM（消耗配额），失败自动回退规则层。
