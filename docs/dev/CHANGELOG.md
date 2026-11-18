@@ -1,5 +1,16 @@
 # 更新日志
 
+## 2026-11-19 · 批次 66：收尾全清——语料证据段/Gower 矩阵导出/滑动续期/登出其他设备/parser 容错/文档口径
+
+- **tab⑥ 补义位词目语料证据段**（batch64 挂账）：按 verb 只读查 corpus_word_stats/schema_scores/schema_evidence——词频/相对频次/槽位数 metrics + 四图式重心得分表 + 证据搭配 expander；词目层口径警示收尾（不自动赋值图式标签）
+- **tab⑦ 补 Gower 距离矩阵导出**（复现材料④矩阵本体）：290×290 对称方阵 + verb-Sn 行列头，xlsx 下载（cache 复用 dendro 方阵不重算）
+- **会话增强**：resolve_session 滑动续期（剩余<TTL/2 顺延一个 TTL——活会话不被 30 天硬过期打断）；revoke_all_for_user 加 except_token（保留本机）+ 侧边栏「🔒 登出其他设备」自服务入口（内联 if 形态——st.context 需脚本运行期读 cookie）
+- **parser 容错（review P2-8 清账）**：序号容忍 "1.0" 式无损浮点（Excel 数值格 str 化），非整浮点/文本脚注照旧跳过
+- **冗余清理**：_render_screening_import 去掉重复 detect_kind 解析（uploader 语义即 screening）
+- **文档口径全同步**：PAGE_GUIDES hcd（purpose 七步全链 + steps 补 ④⑤⑥⑦ + notes 锁定闸口径）/使用说明书 hcd 行/COMMERCIAL_READINESS「记住我」挂账转闭环（批次 64 实装细节）/页面 docstring ⑤⑦ 实装/test_i18n_pages 页数注释
+- **复现材料④补全**：谱系树数据（linkage n-1×4 + 叶序标签 + cophenetic——scipy 可重建树）随 Gower 矩阵一并导出；HCD_SCHEMA.md 补聚类三表与 user_sessions 列级设计
+- 全量 **3278 passed / 0 failed**（+3：parser 容错/滑动续期/except_token；i18n_pages 注释口径）
+
 ## 2026-11-19 · 批次 65：hcd 步骤 5 母图式与释义模板＋步骤 7 复现材料导出（七步全链闭环）
 
 - **步骤 5 实装（tab⑤ 替换占位）**：新 src/hcd_template.py——只复用 template_engine 纯函数（derive_cluster_schema_from_members/build_template/render_template_text），拼装节 HCD_TEMPLATE_ASSEMBLY 域内自持（沿用 motion 结构，引擎零词类名词纪律不破）+ feature_meta 直派生 HCD_FEATURES（18 项、A 组不进图式核心的教训内嵌）；**不建 configs 包**（15 码与 motion 全同避 resolve_pack 误配，同 hcd_cluster 决策）；修订留痕**零新表**复用 template_revisions（定位三元组 hcd/en/sense_id=hcd_senses.id，版本单语句自增）

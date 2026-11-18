@@ -13,7 +13,10 @@
   ④ 聚类与图谱 —— 步骤 4 已实装（batch64）：Gower+UPGMA 谱系树交互切割
      （k=5 探索性）→ medoid 三分位原型/次典型/边缘 → MDS 义位图谱 →
      G3 分立复核 merge/split/keep → 簇锁定（α 达标硬闸，锁定簇流入⑤）。
-  ⑤ 图式与释义模板 / ⑦ 复现材料导出 —— 建设中占位（batch65）。
+  ⑤ 图式与释义模板 —— 步骤 5 已实装（batch65）：母图式提炼 + 四维模板 +
+     人工修订留痕（template_revisions 复用，零新表），只消费已锁定簇。
+  ⑦ 复现材料导出 —— 步骤 7 已实装（batch65）：甄别清单/标注表/α 报告/
+     聚类输出/Gower 矩阵/子簇典型性/模板样例七件套（reviewer+）。
   ⑥ 辅助模块 —— 步骤 6 已实装（batch64）：口径说明卡 + 平台内跳转。
 
 权限口径（页面可见 = NEW_ROLES 登录可见；页内纵深防御）：
@@ -34,6 +37,8 @@ import pandas as pd
 import streamlit as st
 
 from src import hcd_cluster, hcd_db, hcd_template, ui_kit
+from src.mysql_db import (get_corpus_schema_evidence,  # ⑥ 语料证据只读小段
+                          get_corpus_schema_scores, get_corpus_word_stats)
 from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 hcd 链路）
     RECUT_K_MAX,
     _render_tier_bars,  # noqa: PLC2701 —— 项目内复用，消费本模块产出的 ranking 形状
@@ -41,8 +46,7 @@ from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 h
 from src.db_utils import current_user as _current_user
 from src.design_system import HEADER_H1, HEADER_H3, get_badge_html
 from src.guards import require_role_interactive
-from src.hcd_import import (detect_kind, parse_coding_workbook,
-                            parse_screening_workbook)
+from src.hcd_import import parse_coding_workbook, parse_screening_workbook
 from src.i18n import t as _t
 from src.users_db import NEW_ROLES, effective_six_roles, list_users
 
@@ -218,7 +222,6 @@ def _render_screening_import(upfile: Any) -> None:
     if not plan["ok"]:
         st.error(plan["error"] or _t("解析失败", "Parse failed"))
         return
-    kind = detect_kind(data)
     s = plan["stats"]
     st.success(_t(
         "解析成功：保留 {kept} / 剔除 {rejected} / 文件内重复键 {dup}（已去重）",
@@ -238,7 +241,7 @@ def _render_screening_import(upfile: Any) -> None:
             st.error(_t("导入失败（数据库异常），未写入任何行。", "Import failed (DB error)."))
             return
         batch_id = hcd_db.record_import_batch(
-            upfile.name, kind or "screening", hashlib.sha256(data).hexdigest(),
+            upfile.name, "screening", hashlib.sha256(data).hexdigest(),
             rows_total=len(plan["senses"]) + len(plan["rejected_rows"]),
             rows_ok=len(plan["senses"]), rows_rejected=len(plan["rejected_rows"]),
             detail={"stats": s, "counts": counts}, imported_by=me["id"])
@@ -1252,6 +1255,52 @@ def _render_tab_auxiliary() -> None:
                           on_click=lambda pk=page_key:
                           st.session_state.update(page=pk))
 
+    # —— 义位词目的语料证据（batch66 补全：按 verb 只读查 corpus_*）——
+    st.markdown(f"<h3 style='{HEADER_H3}'>📎 义位词目的语料证据（词目层）</h3>",
+                unsafe_allow_html=True)
+    verbs = sorted({r["verb"] for r in hcd_db.list_senses(status="保留")})
+    if not verbs:
+        st.caption(_t("义位池为空——先在①导入。"))
+        return
+    sel_verb = st.selectbox(_t("选择词目", "Select verb"), verbs,
+                            key="hcd_aux_verb")
+    stats = get_corpus_word_stats(sel_verb)
+    if not stats:
+        st.caption(_t(
+            "该词目不在语料集（corpus_* 表按词目收录 171 词，非全部 181 词目）"
+            "——完整数据见「📊 语料数据集」页。"))
+        return
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(_t("词频", "Frequency"), f"{stats.get('freq'):,}")
+    c2.metric(_t("相对频次", "Rel. freq"), round(stats.get("relfreq") or 0, 6))
+    c3.metric(_t("槽位数", "Slots"), stats.get("slot_count"))
+    c4.metric(_t("搭配词数", "Collocates"), stats.get("collocate_count"))
+    st.caption(_t(f"候选图式（词目层判定）：{stats.get('candidate_schema') or '—'}"
+                  f"　·　检索时间 {stats.get('retrieved_at')}"))
+    scores = get_corpus_schema_scores(sel_verb)
+    if scores:
+        st.markdown(f"**{_t('四类意象图式重心得分', 'Schema prominence scores')}**")
+        st.dataframe(pd.DataFrame([{
+            "图式": r["schema_name"],
+            "覆盖槽位": f"{r['slots_present']}/{r['slots_defined']}",
+            "coverage": round(r["coverage"] or 0, 3),
+            "logDice 均值": round(r["mean_logdice"] or 0, 2),
+            "prominence": round(r["prominence_score"] or 0, 3),
+            "排名": r["cand_rank"],
+        } for r in scores]), use_container_width=True, hide_index=True)
+    evidence = get_corpus_schema_evidence(sel_verb, top_n=3)
+    if evidence:
+        with st.expander(_t("图式证据搭配（每图式前 3 条）", "Collocation evidence"),
+                         expanded=False):
+            st.dataframe(pd.DataFrame([{
+                "图式": r["schema_name"], "排名": r["rank_no"],
+                "搭配词": r["word"], "logDice": round(r["logdice"] or 0, 2),
+                "槽位": r["slot"],
+            } for r in evidence]), use_container_width=True, hide_index=True)
+    st.caption(_t(
+        "⚠️ 语料是词目层数据（无词义消歧）——只作义位图式判定的辅助证据，"
+        "不能自动赋值图式标签，最终以人工标注为准（需求步骤 6 口径）。"))
+
 
 # ============================================
 # ⑤ 图式与释义模板（步骤 5：母图式提炼 + 槽位实例化 + 人工修订留痕）
@@ -1508,6 +1557,40 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
         if member_rows:
             _xlsx_download("⑤ 子簇成员与典型性", "hcd_cluster_members.xlsx",
                            member_rows)
+    # ④ 谱系树数据 + Gower 距离矩阵（复现材料④：linkage/标签/方阵本体）
+    matrix_full = hcd_cluster.load_hcd_matrix(coder_id) if coder_id else None
+    dendro_full = None
+    if matrix_full and matrix_full["ok"]:
+        dendro_full = _build_dendro_cached(matrix_full, hcd_cluster.DEFAULT_K)
+    if dendro_full:
+        # ④c 谱系树数据（linkage 矩阵 n-1×4 + 叶序标签 + 共表系数——
+        # scipy linkage 可由本文件重建树）
+        linkage = dendro_full.get("linkage") or []
+        link_rows = [{"合并序": i + 1, "簇1": round(r[0], 4),
+                      "簇2": round(r[1], 4), "距离": round(r[2], 4),
+                      "成员数": int(r[3])}
+                     for i, r in enumerate(linkage)]
+        _xlsx_download("④c 谱系树数据（linkage + 标签）",
+                       "hcd_dendrogram_data.xlsx", link_rows + [
+                           {"合并序": "labels", "簇1": " | ".join(
+                               dendro_full.get("labels") or []),
+                            "cophenetic": dendro_full.get("cophenetic")}])
+        # ④b Gower 距离矩阵（对称方阵 + 词目行列头）
+        dist = dendro_full["distance_matrix"]
+        labels = dendro_full["labels"]
+        dist_df = pd.DataFrame(
+            [[round(float(v), 4) for v in row] for row in dist],
+            index=labels, columns=labels)
+        buf_m = io.BytesIO()
+        dist_df.to_excel(buf_m, engine="openpyxl")
+        with st.expander("④b Gower 距离矩阵（对称方阵，"
+                         f"{len(labels)}×{len(labels)}）", expanded=False):
+            st.download_button(
+                _t("下载距离矩阵", "Download distance matrix"),
+                data=buf_m.getvalue(), file_name="hcd_gower_matrix.xlsx",
+                mime="application/vnd.openxmlformats-officedocument."
+                     "spreadsheetml.sheet",
+                key="hcd_btn_export_gower")
 
     # ⑥ 图式与释义模板样例（已修订义位优先）
     template_rows = []

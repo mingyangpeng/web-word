@@ -129,6 +129,42 @@ class TestSessionLifecycle:
         assert session_db.purge_expired() >= 2
         assert session_db.resolve_session(token) == 7
 
+    def test_sliding_renewal_extends_expiry(self, session_sandbox):
+        """剩余 < TTL/2 的活会话在 resolve 时顺延一个 TTL（滑动续期）。"""
+        session_db.ensure_session_table()
+        token = session_db.create_session(7, days=5)  # 剩余 5 天 < 15 天半程
+        with db.get_db_cursor() as cur:
+            cur.execute(
+                "SELECT expires_at FROM user_sessions WHERE user_id=7")
+            before = cur.fetchone()["expires_at"]
+        assert session_db.resolve_session(token) == 7
+        with db.get_db_cursor() as cur:
+            cur.execute(
+                "SELECT expires_at FROM user_sessions WHERE user_id=7")
+            after = cur.fetchone()["expires_at"]
+        assert after > before, "resolve 应顺延临期会话"
+        # 新签会话（剩余 ≥ TTL/2）resolve 不动 expires_at
+        token_fresh = session_db.create_session(8, days=30)
+        with db.get_db_cursor() as cur:
+            cur.execute("SELECT expires_at FROM user_sessions WHERE user_id=8")
+            b8 = cur.fetchone()["expires_at"]
+        assert session_db.resolve_session(token_fresh) == 8
+        with db.get_db_cursor() as cur:
+            cur.execute("SELECT expires_at FROM user_sessions WHERE user_id=8")
+            a8 = cur.fetchone()["expires_at"]
+        assert a8 == b8
+
+    def test_revoke_all_except_current(self, session_sandbox):
+        """「登出其他设备」：except_token 保留本机会话，其余全撤。"""
+        session_db.ensure_session_table()
+        keep = session_db.create_session(7)
+        other1 = session_db.create_session(7)
+        other2 = session_db.create_session(7)
+        assert session_db.revoke_all_for_user(7, except_token=keep) == 2
+        assert session_db.resolve_session(keep) == 7
+        assert session_db.resolve_session(other1) is None
+        assert session_db.resolve_session(other2) is None
+
     def test_invalid_user_id_rejected(self, session_sandbox):
         session_db.ensure_session_table()
         assert session_db.create_session(0) is None

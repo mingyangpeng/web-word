@@ -2155,6 +2155,18 @@ def _render_login_section() -> None:
         )
         st.sidebar.button(_t("🚪 退出登录"), key="logout_button",
                           use_container_width=True, on_click=_logout)
+        # batch66：共享终端卫生——撤销其他设备的记住我会话（保留本机）
+        # （内联 if 形态而非 on_click 回调：st.context 需在脚本运行期读 cookie）
+        if st.sidebar.button(_t("🔒 登出其他设备"), key="revoke_other_button",
+                             use_container_width=True):
+            _token = _read_session_cookie()
+            n_revoked = session_db.revoke_all_for_user(
+                int(user["id"]), except_token=_token)
+            if n_revoked:
+                st.sidebar.success(_t("已撤销其他 {n} 台设备的记住我会话。",
+                                      ).format(n=n_revoked))
+            else:
+                st.sidebar.info(_t("没有其他在用的记住我会话。"))
         # 强制改密（R1-P2c 默认口令表单 / 批次 3 初始口令横幅 / 批次 4-N 自助
         # 改密 expander）：仅对真实登录会话（_user_db_backed）渲染
         if st.session_state.get(_USER_DB_BACKED_KEY):

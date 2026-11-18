@@ -3,12 +3,12 @@
 前两轮双语 review 只做过框架层（tests/test_i18n.py：字典哨兵/三级回退/
 set_lang 单测）与页 H1 接线，本轮**逐页＋页面级**深测：
 
-  1. **en 态逐页渲染**（17 页）：admin 登录 mock（fx23 先例）单实例依次
-     _goto 全部 17 页，逐页断言 `not at.exception`（只抓 exception/
+  1. **en 态逐页渲染**（18 页）：admin 登录 mock（fx23 先例）单实例依次
+     _goto 全部 18 页，逐页断言 `not at.exception`（只抓 exception/
      StreamlitAPIException 类崩溃——框架层已知页面正文渐进式保持中文，
      **不做正文中文残留断言**，只采集 en 率供报告）；未登录侧另跑
      未登录可见六页（search/graph/corpus/domain/annotate/help）；
-  2. **框架层无中文残留**（i18n 所有权面，硬断言）：en 态侧边栏 17 页
+  2. **框架层无中文残留**（i18n 所有权面，硬断言）：en 态侧边栏 18 页
      导航按钮 label 逐字等于 ZH_EN 译文且零 CJK、七区区头零 CJK、
      登录区（Username/Password/Sign in）英文；
   3. **语言切换往返**：语言 radio zh→en→zh —— session ui_lang 跟随、
@@ -24,7 +24,7 @@ set_lang 单测）与页 H1 接线，本轮**逐页＋页面级**深测：
     app.py 渲染的固定 key 抓按钮，两语言通吃；
   * ZH_EN 查译文只能在 AppTest 会话外用字典直查（裸模式 get_lang 恒
     zh，i18n.t() 在裸模式返回原文——tests/test_i18n 先例同因）；
-  * 单实例逐页走查沿用 fx23 先例（admin 全 17 页连续导航）——AppTest
+  * 单实例逐页走查沿用 fx23 先例（admin 全 18 页连续导航）——AppTest
     每实例首启成本远高于单轮 rerun，且页间会话连续更贴近真实用户。
 
 报告口径（本文件输出的逐页表）：exception 计数（必须 0）＋ en 率
@@ -141,7 +141,7 @@ def _en_stats(at) -> dict:
 
 @pytest.fixture(scope="module")
 def en_admin_reports():
-    """en 态 admin 单实例走查 17 页：逐页采集 exception/en 率/ui_lang。
+    """en 态 admin 单实例走查 18 页：逐页采集 exception/en 率/ui_lang。
 
     报告行随走查即打印（pytest -s 可见），供 R1 逐页结果表引用。
     """
@@ -151,7 +151,7 @@ def en_admin_reports():
     at.session_state["user"] = _ADMIN_SESSION
     at.run()
     assert not at.exception, [str(e.value) for e in at.exception]
-    # 框架层硬断言（i18n 所有权面）：17 页导航 label = ZH_EN 译文、零 CJK
+    # 框架层硬断言（i18n 所有权面）：18 页导航 label = ZH_EN 译文、零 CJK
     labels = _nav_labels(at)
     assert sorted(labels) == sorted(PAGE_KEYS), \
         f"en 态导航页键集漂移: {sorted(labels)}"
@@ -203,7 +203,7 @@ def en_anon_reports():
 
 
 # ============================================
-# 1. en 态逐页渲染（17 页 admin ＋ 6 页未登录；只抓崩溃类）
+# 1. en 态逐页渲染（18 页 admin ＋ 6 页未登录；只抓崩溃类）
 # ============================================
 
 @pytest.mark.parametrize("page_key", sorted(PAGE_KEYS))

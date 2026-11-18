@@ -73,10 +73,17 @@ def _iter_sense_rows(ws, header_i: int, seq_col: int, verb_col: int):
         if not verb:
             continue
         seq = _cell(row[seq_col]) if row and len(row) > seq_col else ""
+        # 序号容错（review P2-8）：Excel 数值格 str 化会产生 "1.0" 式浮点串
+        # ——只认 int/可无损转 int 的 float，其余（脚注「注：…」等文本）跳过
         try:
             int(seq)
         except ValueError:
-            continue
+            try:
+                float_seq = float(seq)
+            except ValueError:
+                continue
+            if not float_seq.is_integer():
+                continue  # 非整浮点序号（异常数据）不进清单
         yield i, row
 
 

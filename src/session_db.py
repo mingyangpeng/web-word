@@ -89,20 +89,37 @@ def create_session(user_id: int,
         return None
 
 
-def resolve_session(token: str) -> Optional[int]:
-    """token → user_id（只认未过期且未撤销）；无效/失效返回 None。"""
+def resolve_session(token: str, sliding: bool = True) -> Optional[int]:
+    """token → user_id（只认未过期且未撤销）；无效/失效返回 None。
+
+    滑动续期（sliding=True 默认）：剩余有效期低于 TTL 一半时顺延一个 TTL
+    ——活会话不被 30 天硬过期打断，死会话（超 TTL 未活动）自然过期被 GC。
+    """
     if not token:
         return None
     try:
         with get_db_cursor() as cursor:
             cursor.execute(
-                """SELECT user_id FROM user_sessions
+                """SELECT user_id, expires_at FROM user_sessions
                    WHERE token_hash = %s
                      AND expires_at > NOW() AND revoked_at IS NULL""",
                 (_hash_token(token),),
             )
             row = cursor.fetchone()
-            return int(row["user_id"]) if row else None
+            if not row:
+                return None
+            if sliding:
+                from datetime import datetime, timedelta
+
+                remaining = row["expires_at"] - datetime.now()
+                if remaining < timedelta(days=SESSION_TTL_DAYS // 2):
+                    cursor.execute(
+                        """UPDATE user_sessions
+                           SET expires_at = %s WHERE token_hash = %s""",
+                        (datetime.now() + timedelta(days=SESSION_TTL_DAYS),
+                         _hash_token(token)),
+                    )
+            return int(row["user_id"])
     except Exception as e:
         logger.debug(f"resolve_session failed: {e}")
         return None
@@ -125,17 +142,31 @@ def revoke_session(token: str) -> bool:
         return False
 
 
-def revoke_all_for_user(user_id: int) -> int:
-    """撤销某用户全部有效会话（改密轮换/「登出所有设备」；返回撤销条数）。"""
+def revoke_all_for_user(user_id: int,
+                        except_token: Optional[str] = None) -> int:
+    """撤销某用户全部有效会话（改密轮换/「登出其他设备」；返回撤销条数）。
+
+    except_token：当前会话明文 token（其 hash 不撤销）——「登出其他设备」
+    保留本机登录。
+    """
     if not isinstance(user_id, int) or user_id <= 0:
         return 0
+    keep_hash = _hash_token(except_token) if except_token else None
     try:
         with get_db_cursor() as cursor:
-            cursor.execute(
-                """UPDATE user_sessions SET revoked_at = NOW()
-                   WHERE user_id = %s AND revoked_at IS NULL""",
-                (user_id,),
-            )
+            if keep_hash:
+                cursor.execute(
+                    """UPDATE user_sessions SET revoked_at = NOW()
+                       WHERE user_id = %s AND revoked_at IS NULL
+                         AND token_hash != %s""",
+                    (user_id, keep_hash),
+                )
+            else:
+                cursor.execute(
+                    """UPDATE user_sessions SET revoked_at = NOW()
+                       WHERE user_id = %s AND revoked_at IS NULL""",
+                    (user_id,),
+                )
             return int(cursor.rowcount or 0)
     except Exception as e:
         logger.error(f"revoke_all_for_user failed: {e}")

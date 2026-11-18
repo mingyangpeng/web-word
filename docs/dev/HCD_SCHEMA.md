@@ -1,6 +1,6 @@
 # 人机协同范畴化建模平台 —— 数据库表设计与导入口径（hcd_*）
 
-> 对象：批次 63 新增的 6 张 `hcd_*` 表（DDL 单一事实源 `src/hcd_db.py`）。
+> 对象：批次 63 起新增的 `hcd_*` 表族（现 9 张——6 张建模表 + 批次 64 步骤 4 的 3 张聚类表 hcd_cluster_runs/clusters/members；DDL 单一事实源 `src/hcd_db.py`）。
 > 本文回答三个问题：**表为什么这么建、导入时发生什么、哪些数据刻意不走导入**。
 > 用法速查见 §5；需求背景见 `data/d2/开发需求.docx`。
 
@@ -91,6 +91,27 @@ payload.note，由最新快照读出，不另建表。
   论文数字；不建 sense↔batch 关系表（清单无单条增删需求）。一批次多次运行
   （修订→重检）天然留痕。
 
+## 4b. 步骤 4 聚类三表（批次 64）与 user_sessions（记住我）
+
+### `hcd_cluster_runs` / `hcd_clusters` / `hcd_cluster_members`
+
+- runs：`language/algorithm('Gower+average')/params JSON{k,method}/cophenetic/
+  n_senses/coder_id/version UNIQUE(language,version)/created_by`——版本
+  「预编码 / 交互-时间戳」追加式共存（next_interactive_version 复用）；
+- clusters：`run_id FK/cluster_no/name/size/locked/locked_by/locked_at/note`，
+  UNIQUE(run_id, cluster_no)——**locked 是 G3 闸门属性**（α 达标为页面层硬
+  前置），锁定簇流入步骤 5；
+- members：`cluster_id FK/sense_id FK/tier(prototype|typical|periphery 快照)/
+  gower_to_medoid`，UNIQUE(cluster_id, sense_id)——快照供步骤 7 导出，
+  分立复核调整后页面按方阵重算，不依赖快照新鲜度。
+
+### `user_sessions`（批次 64「记住我」，src/session_db.py）
+
+`user_id/token_hash CHAR(64) UNIQUE(=SHA-256(token),库里不存明文)/expires_at/
+revoked_at`——resolve 只认未过期未撤销 + 滑动续期（剩余<TTL/2 顺延一程）；
+登出双清（revoked_at + JS 清 cookie）防重放；改密 revoke_all 轮换；
+「登出其他设备」revoke_all(except_token=本机)。
+
 ## 5. 导入操作
 
 两条入口共用同一管道（解析 `src/hcd_import.py` + 落库 `src/hcd_db.py`）：
@@ -117,7 +138,7 @@ rowcount=0 由存在性 SELECT 兜底，不误报 missing）。
 - 模块自持 DDL + `register_tables()` 挂 `mysql_db.CREATE_TABLES_SQL`
   （照 category_study 机制，沙箱/新库可独立建表）；
 - **零跨模块 join**：hcd_* 不 join users/oald_senses——展示名（标注者、
-  编辑人）由页面层经 `users_db.list_users` 解析，沙箱库只需本模块 6 表即可跑全链；
+  编辑人）由页面层经 `users_db.list_users` 解析，沙箱库只需本模块表族即可跑全链；
 - fail-open：读面失败返回 []/None/安全默认，写面失败 False/None，不抛到页面层。
 
 测试锚：`tests/test_hcd_import.py`（含真 d2 文件哨兵：290/511/键差集 0）、

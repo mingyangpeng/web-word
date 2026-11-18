@@ -137,6 +137,30 @@ class TestScreeningParsing:
         assert out["stats"]["duplicates"] == 1
         assert out["stats"]["kept"] == 1
 
+    def test_float_seq_tolerated_and_bad_seq_skipped(self):
+        """review P2-8：Excel 数值格 str 化产生 "1.0" 式序号——容忍无损浮点，
+        非整浮点/文本脚注照旧跳过。"""
+        wb = _screening_wb(
+            keep_rows=[["walk", "51.3.1 走类", "1", "步行义", "", ""],
+                       ["run", "51.3.2 跑跳类", "2", "奔跑义", "", ""]],
+            reject_rows=[["sit", "51.6 排斥驱赶类", "1", "坐定义位", "", "非位移义"]],
+        )
+        ws = wb["保留义位清单"]
+        # 把 run 行的序号改成 "2.0"（openpyxl 写回字符串——模拟数值格 str 化）
+        for r in range(5, ws.max_row + 1):
+            if ws.cell(row=r, column=3).value == "run":
+                ws.cell(row=r, column=2, value="2.0")
+        out = parse_screening_workbook(_xlsx_bytes(wb))
+        verbs = {s["verb"] for s in out["senses"]}
+        assert "run" in verbs, "浮点序号行应被容忍进清单"
+        assert "walk" in verbs
+        # 非整浮点（1.5）序号照旧跳过：追加一行 ghost 验证
+        ws.append([None, "1.5", "ghost", "51.1 固有定向运动", "9",
+                   "异常序号义", "", ""])
+        out = parse_screening_workbook(_xlsx_bytes(wb))
+        assert all(s["verb"] != "ghost" for s in out["senses"])
+        assert "run" in {s["verb"] for s in out["senses"]}  # 2.0 行仍进
+
     def test_missing_label_row_reported(self):
         wb = _screening_wb(
             keep_rows=[["walk", "51.3.1 走类", "1", "", "", ""],  # 标签空

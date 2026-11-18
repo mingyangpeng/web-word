@@ -14,7 +14,7 @@
 | SQL 注入 | 【已就绪】 | 全仓参数化（占位符）审计通过（批次 52 review）；LIKE 通配符转义（data_pages） |
 | XSS | 【已就绪】 | 用户生成内容渲染前 `_html_escape`；Streamlit 组件自带转义 |
 | CSV 公式注入 | 【已就绪】 | 导出/预览统一走 `security.sanitize_csv_dataframe` |
-| 会话超时 | 【挂账】 | Streamlit session 无服务端过期——浏览器 tab 关闭即失效，但长效 token 不存在（无「记住我」），风险可控；若加「记住我」须配服务端会话表 |
+- 会话超时【已闭环（批次 64）】："记住我"已落地——src/session_db.py 会话表（token 只存 SHA-256、TTL 30 天滑动续期、可撤销）+ cookie 同源桥 + 登出双清 + 改密轮换；HttpOnly 不可得（JS 写 cookie）由高熵不透明 token + 服务端撤销兜底；「登出其他设备」自服务入口已上（侧边栏）
 | CSRF | 【可接受】 | Streamlit websocket 协议自带 token；无自建 REST 写面 |
 | API key 存储 | 【挂账·权衡项】 | llm_providers.api_key 明文入库（批次 11 管理决策：单机研究工具）；多人共库部署前应改加密列（Fernet＋.env 主密钥） |
 
