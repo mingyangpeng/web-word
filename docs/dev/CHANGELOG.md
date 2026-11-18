@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2026-11-19 · 批次 65：hcd 步骤 5 母图式与释义模板＋步骤 7 复现材料导出（七步全链闭环）
+
+- **步骤 5 实装（tab⑤ 替换占位）**：新 src/hcd_template.py——只复用 template_engine 纯函数（derive_cluster_schema_from_members/build_template/render_template_text），拼装节 HCD_TEMPLATE_ASSEMBLY 域内自持（沿用 motion 结构，引擎零词类名词纪律不破）+ feature_meta 直派生 HCD_FEATURES（18 项、A 组不进图式核心的教训内嵌）；**不建 configs 包**（15 码与 motion 全同避 resolve_pack 误配，同 hcd_cluster 决策）；修订留痕**零新表**复用 template_revisions（定位三元组 hcd/en/sense_id=hcd_senses.id，版本单语句自增）
+- 页面：只消费 G3 已锁定簇（锁定闸提示回④）→ 母图式概览（核心要素均值表/可变槽位清单，cache_data 缓存）→ 逐义位四维模板（图式/语义参数/句法 transitivity/对齐预留）+ OALD10 对照 → **引擎确定性草稿与人工修订并排**（AI 仅参考草稿、定稿编者裁定——需求步骤 5 口径）→ 修订面板（editor+、版本自增、要点注记）+ 修订历史
+- **步骤 7 实装（tab⑦ 替换占位）**：复现材料导出（reviewer+ 闸）——①义位甄别清单 ②完整标注表 ③α 信度报告（各批次最新运行）④聚类运行与簇 ⑤子簇成员与典型性（tier 快照）⑥图式与释义模板样例（锁定簇、现行=人工修订或引擎草稿、图式核心 JSON）——xlsx to_excel(openpyxl) 先例、逐件 expander 收纳
+- 测试：test_hcd_template 7 用例（feature_meta 18 项哨兵/同码簇核心推导/A 组不入图式/四维结构含词典对照/确定性渲染/修订 v1→v2 版本自增+历史/匿名 PermissionError/fail-open）；模板修订权限走真实 bootstrap 管理员（fixture 建 users 表）
+- 全量 **3275 passed / 0 failed**（+7：hcd_template 修订链/母图式/四维结构）
+
 ## 2026-11-19 · 批次 64：两 bug 修复（刷新掉登录/图谱不显词）＋ hcd 步骤 4 语义分析实装＋步骤 6 辅助跳转
 
 - **bug① 刷新掉登录（根因=历来设计：登录态仅在 st.session_state，F5=新会话；规范 §6-5「MVP 不做 cookie 持久化」）→ 升级为 opt-in 记住登录**：新模块 src/session_db.py（user_sessions 表：token 只存 SHA-256 hash、TTL 30 天、resolve 认未过期未撤销、purge GC）+ app.py 登录勾「记住登录（30 天）」→ create_session + cookie 延迟写（_pending_session_cookie 落会话、main() 下一轮渲染 JS——st.rerun 会丢弃本轮组件）；_restore_session_from_cookie 在 render_sidebar 前按 cookie 恢复（get_user_by_id 形状同登录，_USER_DB_BACKED 置位 → _refresh_session_user 实时角色回查免费继承）；登出双清（revoke_session + JS 清 cookie，防重放）；改密轮换 revoke_all_for_user；同源 iframe JS 桥写 cookie（section_dock 先例，零新依赖）；全链 fail-open（无 cookie/表未建=旧「刷新需重登」行为）；users_db 补 get_user_by_id；表锚点 63→64 授权

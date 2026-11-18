@@ -23,6 +23,7 @@
 
 import hashlib
 import io
+import json
 import logging
 from datetime import date
 from html import escape
@@ -32,7 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 import streamlit as st
 
-from src import hcd_cluster, hcd_db, ui_kit
+from src import hcd_cluster, hcd_db, hcd_template, ui_kit
 from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 hcd 链路）
     RECUT_K_MAX,
     _render_tier_bars,  # noqa: PLC2701 —— 项目内复用，消费本模块产出的 ranking 形状
@@ -119,18 +120,11 @@ def render_hcd_platform_page() -> None:
     with tabs[3]:
         _render_tab_clustering(me, roles)
     with tabs[4]:
-        _render_placeholder(
-            "步骤 5 · 共享事件图式 + 释义模板（第 6 章）",
-            "锁定子簇的共享母图式提取 → 多维释义模板生成（母图式 + 可变参数槽）"
-            "→ 人工修订定稿（AI 仅参考草稿）→ 与 OALD10 释义对照出论文表 2 案例。")
+        _render_tab_templates(me, roles)
     with tabs[5]:
         _render_tab_auxiliary()
     with tabs[6]:
-        _render_placeholder(
-            "步骤 7 · 导出全部复现材料（论文补充材料）",
-            "义位甄别清单 / 完整标注表 / Krippendorff's α 信度报告 / Gower 距离矩阵"
-            "与聚类输出 / 子簇成员与典型性 / 图式与释义模板样例——整套试点产物备份。"
-            "前三步产物可先经③导出特征矩阵，其余待步骤 4-6 完成后开放。")
+        _render_tab_replication(me, roles)
 
 
 def _render_header() -> None:
@@ -1257,3 +1251,322 @@ def _render_tab_auxiliary() -> None:
                           use_container_width=True,
                           on_click=lambda pk=page_key:
                           st.session_state.update(page=pk))
+
+
+# ============================================
+# ⑤ 图式与释义模板（步骤 5：母图式提炼 + 槽位实例化 + 人工修订留痕）
+# ============================================
+
+_HCD_TIER_LABELS = {"prototype": "原型", "typical": "次典型",
+                    "periphery": "边缘"}
+
+
+def _matrix_fingerprint(matrix: Dict[str, Any]) -> str:
+    """编码矩阵指纹（成员 id + 特征值序列 sha256；母图式缓存键）。"""
+    payload = [[m["sense_id"], sorted((m["features"] or {}).items())]
+               for m in matrix["members"]]
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+@st.cache_data(show_spinner=False)
+def _build_cluster_schema_cached(cluster_key: str, cluster_meta: Dict[str, Any],
+                                 member_vectors: List[Dict[str, int]],
+                                 feature_meta: Dict[str, Dict[str, Any]],
+                                 ) -> Dict[str, Any]:
+    """母图式提炼缓存（同簇同编码 → 不随 rerun 重算）。"""
+    return hcd_template.build_cluster_schema(cluster_meta, member_vectors,
+                                             feature_meta)
+
+
+def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
+    """步骤 5：只消费 G3 已锁定簇——母图式 → 四维模板 → 人工修订留痕。"""
+    runs = hcd_cluster.list_hcd_cluster_runs()
+    if not runs:
+        st.info(_t("尚无聚类运行——先在「④ 聚类与图谱」保存一次运行。"))
+        return
+    run_id = st.selectbox(_t("选择运行", "Select run"),
+                          [r["id"] for r in runs],
+                          format_func=lambda rid: f"#{rid} "
+                          f"{next((r['version'] for r in runs if r['id'] == rid), '')}",
+                          key="hcd_tpl_run")
+    run = hcd_cluster.get_hcd_cluster_run(int(run_id))
+    locked = [c for c in (run or {}).get("clusters", []) if c["locked"]]
+    if not locked:
+        st.warning(_t(
+            "锁定闸：尚无已锁定簇——需求口径（步骤 5）只对「复核完成锁定」的"
+            "语义子簇提取母图式。先到「④ 分立复核与锁定」完成复核并锁定。",
+            "No locked clusters — complete G3 review in tab ④ first."))
+        return
+
+    coder_id = _pick_matrix_coder(me)
+    matrix = hcd_cluster.load_hcd_matrix(coder_id)
+    if not matrix["ok"]:
+        st.warning(_t("编码矩阵不完整——回「②」补标后回来。"))
+        return
+    vector_by_sense = {m["sense_id"]: m["features"] for m in matrix["members"]}
+
+    sel_no = st.selectbox(_t("选择已锁定簇", "Select locked cluster"),
+                          [c["cluster_no"] for c in locked],
+                          format_func=lambda no: next(
+                              c["name"] for c in locked
+                              if c["cluster_no"] == no),
+                          key="hcd_tpl_cluster")
+    cluster = next(c for c in locked if c["cluster_no"] == sel_no)
+    members = [m for m in cluster["members"] if int(m["sense_id"]) in vector_by_sense]
+    if not members:
+        st.warning(_t("该簇成员缺编码向量（数据异常）。"))
+        return
+
+    feature_meta = hcd_template.hcd_feature_meta()
+    cluster_key = f"{run_id}_{sel_no}_{_matrix_fingerprint(matrix)}"
+    cluster_meta = {
+        "cluster_id": cluster["cluster_id"],
+        "cluster_no": cluster["cluster_no"],
+        "cluster_name": cluster["name"],
+        "size": cluster["size"],
+        "members": [{"sense_id": int(m["sense_id"]), "lemma": m["verb"],
+                     "sense_no": m["sense_index"],
+                     "sense_label": m["sense_label"]} for m in members],
+    }
+    member_vectors = [vector_by_sense[int(m["sense_id"])] for m in members]
+    schema = _build_cluster_schema_cached(cluster_key, cluster_meta,
+                                          member_vectors, feature_meta)
+
+    # —— 母图式概览 ——
+    st.markdown(f"<h3 style='{HEADER_H3}'>🧭 共享母图式：{cluster['name']}</h3>",
+                unsafe_allow_html=True)
+    st.caption(_t(
+        "确定性提炼（无随机无 LLM）：binary 均值≥阈值 → 簇共享核心；"
+        "方差>0 → 可变槽位。共 {core} 项核心要素 / {slot} 项可变槽位。",
+        "Deterministic schema extraction.").format(
+            core=len(schema.get("core_features") or []),
+            slot=len(schema.get("variable_slots") or [])))
+    if schema.get("core_features"):
+        st.dataframe(pd.DataFrame([{
+            "核心特征": f["label"], "簇内均值": f["mean"],
+            "取值": f.get("value_label") or f["mean"],
+        } for f in schema["core_features"]]), use_container_width=True,
+            hide_index=True)
+    slots = schema.get("variable_slots") or []
+    if slots:
+        st.caption(_t(
+            "可变槽位：" + "、".join(
+                f"{s['code']}（{s['label']}）" for s in slots)))
+
+    # —— 逐义位模板 + 人工修订 ——
+    st.markdown(f"<h3 style='{HEADER_H3}'>📝 释义模板（母图式 + 可变参数槽）</h3>",
+                unsafe_allow_html=True)
+    st.caption(_t(
+        "AI/确定性引擎仅给出参考草稿（无随机），**所有定稿由编者人工裁定**："
+        "修改文字保存即版本留痕，历史与草稿并排可回看（需求步骤 5 口径）。",
+        "Engine output is a deterministic draft; editors decide the final text."))
+    sense_ids = [int(m["sense_id"]) for m in members]
+    sel_sid = st.selectbox(
+        _t("选择义位", "Select sense"), sense_ids,
+        format_func=lambda sid: next(
+            f"{m['verb']}-S{m['sense_index']} {m['sense_label']}"
+            for m in members if int(m["sense_id"]) == sid),
+        key="hcd_tpl_sense")
+    sense_row = hcd_db.get_sense(sel_sid)
+    vector = vector_by_sense.get(sel_sid, {})
+    tpl = hcd_template.build_sense_template(
+        {"sense_id": sel_sid, "lemma": sense_row["verb"],
+         "sense_no": sense_row["sense_index"],
+         "sense_label": sense_row["sense_label"],
+         "definition": sense_row.get("definition"),
+         "language": "en", "source_dict": "OALD10"},
+        vector, schema, feature_meta)
+
+    rev = hcd_template.latest_hcd_revision(sel_sid)
+    current_text = (rev or {}).get("revision_text") or tpl["template_text"]
+    st.markdown(f"**{current_text}**")
+    rev_note = _t("（人工修订 v{v}）", "(manual revision v{v})").format(
+        v=(rev or {}).get("version")) if rev else _t("（引擎参考草稿，未修订）",
+                                                     "(engine draft)")
+    st.caption(f"{rev_note}　·　OALD10 对照：{sense_row.get('definition') or '—'}")
+
+    with st.expander(_t("四维模板结构", "Four-dimension structure"),
+                     expanded=False):
+        st.markdown(f"**{_t('图式维度', 'Schema')}**："
+                    f"{(tpl['图式维度'] or {}).get('name') or '—'}")
+        st.dataframe(pd.DataFrame(tpl["语义参数维度"]),
+                     use_container_width=True, hide_index=True)
+        st.caption(_t("句法维度（A1/A2 仅核验，不进聚类）："
+                      f"{tpl['句法维度']['transitivity']}"))
+        st.caption(_t("OALD10 词典原文（拆语法码）：",
+                      "OALD10 original: ") + str(tpl["oald"].get("definition")))
+
+    if bool(_EDITOR_PLUS & roles):
+        with st.expander(_t("✒️ 人工修订（版本留痕）", "✒️ Revise (versioned)"),
+                         expanded=False):
+            new_text = st.text_area(_t("模板文字", "Template text"),
+                                    value=current_text, height=120,
+                                    key=f"hcd_tpl_text_{sel_sid}")
+            rev_note_input = st.text_input(
+                _t("修订要点（可选）", "Revision note (optional)"),
+                key=f"hcd_tpl_note_{sel_sid}")
+            if st.button(_t("保存修订", "Save revision"),
+                         key=f"hcd_btn_tpl_save_{sel_sid}",
+                         disabled=new_text == current_text or not new_text.strip(),
+                         type="primary"):
+                result = hcd_template.save_hcd_revision(
+                    sel_sid, new_text, me,
+                    note=rev_note_input or None,
+                    sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
+                if result.get("ok"):
+                    ui_kit.flash(_t("修订已保存（v{v}）。",
+                                    ).format(v=result.get("version")))
+                    st.rerun()
+                else:
+                    st.error(_t("修订未保存：") + str(result.get("reason")))
+    history = hcd_template.list_hcd_revisions(sel_sid)
+    if history:
+        with st.expander(_t(f"修订历史（{len(history)}）", "Revision history"),
+                          expanded=False):
+            st.dataframe(pd.DataFrame([{
+                "版本": f"v{r['version']}", "时间": r.get("created_at"),
+                "修订人": r.get("username") or r.get("actor_id"),
+                "要点": r.get("note") or "",
+            } for r in history]), use_container_width=True, hide_index=True)
+
+
+# ============================================
+# ⑦ 复现材料导出（步骤 7：论文补充材料整套备份）
+# ============================================
+
+def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
+    """步骤 7：复现材料导出（xlsx 逐件下载 + 可选 zip 打包）。"""
+    if _gate(_REVIEWER_PLUS, "导出复现材料") is None:
+        return
+    coder_id = _pick_matrix_coder(me) or 0
+    st.caption(_t(
+        "整套试点产物备份（论文补充材料）：①义位甄别清单 ②完整标注表 "
+        "③Krippendorff's α 信度报告 ④Gower 距离矩阵与聚类输出 ⑤子簇成员与"
+        "典型性 ⑥图式与释义模板样例。CSV 逐格防公式注入；xlsx 走 openpyxl。",
+        "Replication package export."))
+    names = _user_name_map()
+    coder_name = names.get(int(coder_id), str(coder_id))
+
+    # ① 甄别清单
+    rows = hcd_db.list_senses(limit=5000)
+    if rows:
+        _xlsx_download("① 义位甄别清单", "hcd_screening_list.xlsx", [
+            {"序号": i, "词目": r["verb"], "Levin": r["levin_class"] or "",
+             "义项号": r["sense_index"], "义位标签": r["sense_label"],
+             "释义": r["definition"] or "", "状态": r["status"],
+             "剔除原因": r["reject_reason"] or "",
+             "原型/边界": r["membership"] or "",
+             "双证据备注": r["dual_evidence_note"] or ""}
+            for i, r in enumerate(rows, start=1)])
+
+    # ② 完整标注表（同③特征矩阵导出）
+    matrix_rows = hcd_db.get_matrix_rows(coder_id)
+    if matrix_rows:
+        _xlsx_download("② 完整标注表", "hcd_full_coding.xlsx", [
+            {"序号": i, "词目": r["verb"], "Levin": r["levin_class"] or "",
+             "义项号": r["sense_index"], "义位标签": r["sense_label"],
+             "释义": r["definition"] or "",
+             **{c: (r.get("features") or {}).get(c) for c in hcd_db.HCD_CODES},
+             "标注者": coder_name}
+            for i, r in enumerate(matrix_rows, start=1)])
+
+    # ③ α 信度报告（各批次最新运行）
+    alpha_rows = []
+    for b in hcd_db.list_iaa_batches():
+        runs = hcd_db.list_iaa_runs(int(b["id"]))
+        if runs:
+            latest = runs[0]
+            alpha_rows.append({
+                "批次": f"#{b['id']} {b['name']}", "样本": b["n_sample"],
+                "seed": b["seed"], "overall α": latest["overall_alpha"],
+                "达标": "是" if latest["passed"] else "否",
+                "冲突条目": len(latest.get("conflicts") or []),
+                "时间": latest["computed_at"]})
+    if alpha_rows:
+        _xlsx_download("③ α 信度报告", "hcd_reliability_report.xlsx", alpha_rows)
+
+    # ④⑤ 聚类输出 + 子簇典型性（最新运行）
+    run = hcd_cluster.latest_hcd_cluster_run()
+    if run:
+        run_full = hcd_cluster.get_hcd_cluster_run(int(run["id"]))
+        _xlsx_download("④ 聚类运行与簇", "hcd_cluster_runs.xlsx", [
+            {"运行": f"#{r['id']}", "版本": r["version"], "算法": r["algorithm"],
+             "义位数": r["n_senses"], "簇数": r["n_clusters"],
+             "cophenetic": r["cophenetic"], "时间": r["created_at"]}
+            for r in hcd_cluster.list_hcd_cluster_runs()])
+        member_rows = []
+        for c in run_full.get("clusters", []):
+            for m in c["members"]:
+                member_rows.append({
+                    "运行": f"#{run['id']}", "簇": c["cluster_no"],
+                    "簇名": c["name"], "已锁定": "是" if c["locked"] else "否",
+                    "义位": f"{m['verb']}-S{m['sense_index']} {m['sense_label']}",
+                    "tier": _HCD_TIER_LABELS.get(m["tier"] or "", m["tier"] or "—"),
+                    "到 medoid 距离": m["gower_to_medoid"]})
+        if member_rows:
+            _xlsx_download("⑤ 子簇成员与典型性", "hcd_cluster_members.xlsx",
+                           member_rows)
+
+    # ⑥ 图式与释义模板样例（已修订义位优先）
+    template_rows = []
+    if run:
+        run_full = run_full or hcd_cluster.get_hcd_cluster_run(int(run["id"]))
+        for c in run_full.get("clusters", []):
+            if not c["locked"]:
+                continue
+            cluster_meta = {"cluster_id": c["cluster_id"],
+                            "cluster_no": c["cluster_no"],
+                            "cluster_name": c["name"], "size": c["size"],
+                            "members": [{"sense_id": int(m["sense_id"]),
+                                         "lemma": m["verb"],
+                                         "sense_no": m["sense_index"],
+                                         "sense_label": m["sense_label"]}
+                                        for m in c["members"]]}
+            vectors = []
+            for m in c["members"]:
+                mrow = next((r for r in matrix_rows
+                             if int(r["id"]) == int(m["sense_id"])), None)
+                if mrow:
+                    vectors.append({code: (mrow.get("features") or {}).get(
+                        code, 0) for code in hcd_db.HCD_CLUSTERING_CODES})
+                else:
+                    vectors.append({})
+            schema = hcd_template.build_cluster_schema(cluster_meta, vectors)
+            feature_meta = hcd_template.hcd_feature_meta()
+            for m in c["members"]:
+                mrow = next((r for r in matrix_rows
+                             if int(r["id"]) == int(m["sense_id"])), None)
+                if not mrow:
+                    continue
+                vector = {code: (mrow.get("features") or {}).get(
+                    code, 0) for code in hcd_db.HCD_CODES}
+                rev = hcd_template.latest_hcd_revision(int(m["sense_id"]))
+                template_rows.append({
+                    "簇": c["cluster_no"], "簇名": c["name"],
+                    "义位": f"{m['verb']}-S{m['sense_index']}",
+                    "图式核心": json.dumps(
+                        schema.get("schema_core") or {}, ensure_ascii=False),
+                    "模板文字（现行）": (rev or {}).get("revision_text")
+                    or hcd_template.render_text(feature_meta, vector, schema),
+                    "来源": "人工修订 v%s" % rev["version"] if rev
+                    else "引擎参考草稿",
+                    "OALD10 原文": mrow.get("definition") or ""})
+    if template_rows:
+        _xlsx_download("⑥ 图式与释义模板样例", "hcd_templates.xlsx",
+                       template_rows)
+    if not any([rows, matrix_rows, alpha_rows, run]):
+        st.info(_t("平台尚无产物——先完成①导入/②标注/③信度/④聚类。"))
+
+
+def _xlsx_download(title: str, filename: str, rows: List[Dict[str, Any]]) -> None:
+    """复现材料单件下载（to_excel(openpyxl) 先例；逐件 expander 收纳）。"""
+    with st.expander(title, expanded=False):
+        buf = io.BytesIO()
+        pd.DataFrame(rows).to_excel(buf, index=False, engine="openpyxl")
+        st.download_button(_t("下载", "Download") + f"（{len(rows)} 行）",
+                           data=buf.getvalue(), file_name=filename,
+                           mime="application/vnd.openxmlformats-officedocument"
+                                ".spreadsheetml.sheet",
+                           key=f"hcd_btn_export_{filename}")
