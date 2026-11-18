@@ -67,11 +67,14 @@ _SCREENING_DEF_MAX = 60
 
 
 def _user_name_map() -> Dict[int, str]:
-    """users.id → username（hcd_* 表不 join users，展示名一律页面层解析）。"""
+    """users.id → username（hcd_* 表不 join users，展示名一律页面层解析；
+    演示标注者（coder_id=-1/-2）非真实账号，页面层命名）。"""
+    demo = dict(hcd_db.DEMO_CODER_NAMES)
     try:
-        return {int(u["id"]): u["username"] for u in list_users()}
+        demo.update({int(u["id"]): u["username"] for u in list_users()})
     except Exception:
-        return {}
+        pass
+    return demo
 
 
 def _gate(allowed: set, action: str) -> Optional[Dict[str, Any]]:
@@ -640,6 +643,68 @@ def _render_coding_versions(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
 
 def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
     """批次管理（reviewer+）+ 覆盖率 + 运行 α + 报告 + 导出闸门。"""
+    # 演示数据（batch68：预编码链路演示——人工编码完成前全链可看可验收；
+    # d1「程序预编码」同款先例，一键可清除，非研究数据）
+    if _ADMIN_ROLES & roles:
+        with st.expander("🎬 " + _t("生成/清除演示数据（预编码链路演示）",
+                                    "Demo data"), expanded=False):
+            st.caption(_t(
+                "按 Levin 类别确定性生成全部保留义位的演示编码（主/副两套，"
+                "coder_id=-1/-2，**非研究数据**），并自动走完 ③批次+α → "
+                "④聚类运行+锁定——供人工编码完成前全链演示与验收；"
+                "「清除演示数据」一键归零，真实编码零触碰。",
+                "Deterministic demo codings by Levin class; one-click cleanup."))
+            c_demo1, c_demo2 = st.columns(2)
+            with c_demo1:
+                if st.button(_t("生成演示数据并走完全链", "Generate demo data"),
+                             key="hcd_btn_demo_seed", type="primary"):
+                    actor = _gate(_ADMIN_ROLES, "生成演示数据")
+                    if actor is None:
+                        return
+                    seeded = hcd_db.seed_demo_codings()
+                    batch_id = hcd_db.create_iaa_batch(
+                        "演示批次（预编码）", 50, 2026,
+                        hcd_db.DEMO_CODER_ID, hcd_db.DEMO_CODER_ID2,
+                        created_by=int(actor["id"]))
+                    alpha = (hcd_db.compute_batch_reliability(
+                        int(batch_id), computed_by=int(actor["id"]))
+                        if batch_id else {"ok": False})
+                    run_id = None
+                    matrix = hcd_cluster.load_hcd_matrix(hcd_db.DEMO_CODER_ID)
+                    if matrix["ok"]:
+                        dendro = hcd_cluster.build_hcd_dendrogram(matrix, k=5)
+                        recut = hcd_cluster.recut_clusters(dendro, 5)
+                        ranking = hcd_cluster.compute_hcd_typicality(dendro,
+                                                                     recut)
+                        run_id = hcd_cluster.save_hcd_cluster_run(
+                            dendro, recut, ranking,
+                            version="演示-预编码", created_by=int(actor["id"]),
+                            coder_id=hcd_db.DEMO_CODER_ID)
+                        for c in hcd_cluster.get_hcd_cluster_run(
+                                run_id)["clusters"]:
+                            hcd_cluster.set_hcd_cluster_locked(
+                                int(c["cluster_id"]), True,
+                                locked_by=int(actor["id"]))
+                    ui_kit.flash(_t(
+                        "演示数据就绪：编码 {seeded} 条 ×2 套，批次 #{bid}（α={ov}），"
+                        "聚类运行 #{rid}（簇已锁定）——④⑤⑦ 现已可全链查看。",
+                        "Demo data ready.").format(
+                            seeded=seeded["seeded"], bid=batch_id,
+                            ov=alpha.get("overall_alpha"), rid=run_id))
+                    st.rerun()
+            with c_demo2:
+                if st.button(_t("清除演示数据", "Clear demo data"),
+                             key="hcd_btn_demo_clear"):
+                    if _gate(_ADMIN_ROLES, "清除演示数据") is None:
+                        return
+                    counts = hcd_db.clear_demo_data()
+                    ui_kit.flash(_t(
+                        "演示数据已清除：编码 {c} 行、批次 {b} 个、运行 {r} 个。",
+                        "Demo data cleared.").format(
+                            c=counts["codings"], b=counts["batches"],
+                            r=counts["runs"]))
+                    st.rerun()
+
     can_manage = bool(_REVIEWER_PLUS & roles)
     if can_manage:
         _render_batch_creator(me)
@@ -1010,7 +1075,6 @@ def _render_hcd_graph(graph: Dict[str, Any]) -> None:
     fig = px.scatter(df, x="x", y="y", color="簇", text="义位",
                      symbol="medoid",
                      symbol_map={True: "star", False: "circle"},
-                     size="medoid", size_map={True: 18, False: 8},
                      hover_data={"x": ":.3f", "y": ":.3f", "sense_id": True},
                      template="plotly_white")
     fig.update_traces(textposition="top center", textfont_size=9)
@@ -1032,6 +1096,9 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
     if coder_id is None:
         st.info(_t("尚无任何编码——先在「② 语义特征标注」完成编码，"
                    "再回来做聚类。"))
+        st.caption(_t(
+            "💡 想先看完整链路效果？「③ 信度核验」页有「🎬 生成演示数据」一键"
+            "预编码演示（可清除）。"))
         return
     matrix = hcd_cluster.load_hcd_matrix(coder_id)
     if not matrix["ok"]:
@@ -1387,6 +1454,9 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     runs = hcd_cluster.list_hcd_cluster_runs()
     if not runs:
         st.info(_t("尚无聚类运行——先在「④ 聚类与图谱」保存一次运行。"))
+        st.caption(_t(
+            "💡 想先看完整链路效果？「③ 信度核验」页有「🎬 生成演示数据」一键"
+            "预编码演示（可清除）。"))
         return
     run_id = st.selectbox(_t("选择运行", "Select run"),
                           [r["id"] for r in runs],
@@ -1734,6 +1804,9 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
     bundle = _replication_bundle_rows(int(coder_id), int(coded))
     if not bundle:
         st.info(_t("平台尚无产物——先完成①导入/②标注/③信度/④聚类。"))
+        st.caption(_t(
+            "💡 想先看完整链路效果？「③ 信度核验」页有「🎬 生成演示数据」一键"
+            "预编码演示（可清除）。"))
         return
 
     # 一键整套 zip（含 MANIFEST.txt：文件清单/行数/时间戳——「保存备份」本义）

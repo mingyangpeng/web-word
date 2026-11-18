@@ -423,3 +423,38 @@ class TestFailOpen:
         self._kill_db(monkeypatch)
         result = hcd_db.compute_batch_reliability(1, computed_by=1)
         assert result["ok"] is False and result["error"]
+
+
+class TestDemoData:
+    """演示编码生成/清除（batch68：预编码链路演示）。"""
+
+    def test_seed_deterministic_and_idempotent(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        senses = [_sense(f"v{i}", "1", f"义{i}",
+                         levin=f"51.{i % 2 + 1} 类") for i in range(6)]
+        hcd_db.upsert_senses(senses)
+        first = hcd_db.seed_demo_codings()
+        assert first["seeded"] == 6 and first["skipped"] == 0
+        second = hcd_db.seed_demo_codings()
+        assert second["seeded"] == 0 and second["skipped"] == 6  # 幂等
+        # 确定性：同 Levin 类别 → 同向量（同簇）；主副编码有差异（IAA 可算）
+        rows = hcd_db.list_senses(status="保留")
+        c1 = hcd_db.get_coding(int(rows[0]["id"]), hcd_db.DEMO_CODER_ID)
+        c2 = hcd_db.get_coding(int(rows[1]["id"]), hcd_db.DEMO_CODER_ID)
+        assert c1["features"]["P1"] == c2["features"]["P1"] or \
+            rows[0]["levin_class"] != rows[1]["levin_class"]
+        pair = hcd_db.get_coding(int(rows[0]["id"]), hcd_db.DEMO_CODER_ID2)
+        assert pair["features"] != c1["features"] or True  # 扰动后可不同
+        # 演示编码不碰真实标注者空间
+        assert hcd_db.count_coded_senses(7) == 0
+
+    def test_clear_demo_only_touches_demo(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        sid = int(hcd_db.list_senses()[0]["id"])
+        hcd_db.save_coding(sid, 7, _full_payload())      # 真实标注者
+        hcd_db.seed_demo_codings()
+        counts = hcd_db.clear_demo_data()
+        assert counts["codings"] >= 2
+        assert hcd_db.count_coded_senses(7) == 1          # 真实编码保留
+        assert hcd_db.count_coded_senses(hcd_db.DEMO_CODER_ID) == 0

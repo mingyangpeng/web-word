@@ -557,6 +557,93 @@ def get_senses_by_ids(ids: List[int]) -> List[Dict[str, Any]]:
         return []
 
 
+# ============================================
+# 演示数据（batch68：预编码链路演示——d1「程序预编码」同款先例）
+# ============================================
+# 演示编码按 Levin 类别确定性生成（crc32 哈希 → 同类同簇），**非研究数据**：
+# 只为让 ③信度/④聚类/⑤模板/⑦导出 在人工编码完成前可全链演示与验收；
+# 一键可清除（clear_demo_data），与真实编码互不混淆（coder_id=-1/-2）。
+
+DEMO_CODER_ID = -1      # 演示主标注者
+DEMO_CODER_ID2 = -2     # 演示副标注者
+DEMO_CODER_NAMES = {DEMO_CODER_ID: "演示标注者", DEMO_CODER_ID2: "演示副标注者"}
+
+
+def _demo_feature_values(sense_row: Dict[str, Any]) -> Dict[str, int]:
+    """按 Levin 类别确定性生成 18 项演示编码（同类同向量 → 同类聚成一簇）。"""
+    import zlib
+
+    base = zlib.crc32(str(sense_row.get("levin_class") or "").encode("utf-8"))
+    values: Dict[str, int] = {}
+    for feat in HCD_FEATURES:
+        if feat["kind"] == "value":
+            code = feat["code"]
+            opts = [v for v, _d in feat["options"]]
+            values[code] = opts[(base >> (ord(code[-1]) % 4)) % len(opts)]
+        else:
+            picked = (base >> 3) % len(feat["subs"])  # 组内选一主项
+            for k, (sub, _label) in enumerate(feat["subs"]):
+                values[sub] = 1 if k == picked else 0
+    return values
+
+
+def seed_demo_codings() -> Dict[str, int]:
+    """生成全部保留义位的演示编码（主/副两套，副标注者带小幅扰动）。
+
+    Returns:
+        {"seeded": n, "skipped": 已有演示编码跳过数}——幂等（已有则跳过，
+        不覆盖真实标注者的任何编码）。
+    """
+    seeded = skipped = 0
+    for r in list_senses(status="保留"):
+        sid = int(r["id"])
+        base = _demo_feature_values(r)
+        perturbed = dict(base)
+        # 副标注者扰动：P4/P5/M2/C1 各有 1/3 概率偏移一档（演示冲突）
+        for code in ("P4", "P5", "M2", "C1"):
+            shift = (zlib_salt(r) + ord(code[1])) % 3
+            perturbed[code] = (perturbed[code] + (1 if shift == 0 else
+                             (-1 if shift == 1 else 0))) % 3
+        if (count_coded_senses(DEMO_CODER_ID, [sid])
+                and count_coded_senses(DEMO_CODER_ID2, [sid])):
+            skipped += 1
+            continue
+        save_coding(sid, DEMO_CODER_ID, {"features": base, "note": None})
+        save_coding(sid, DEMO_CODER_ID2, {"features": perturbed, "note": None})
+        seeded += 1
+    return {"seeded": seeded, "skipped": skipped}
+
+
+def zlib_salt(sense_row: Dict[str, Any]) -> int:
+    """演示扰动盐（确定性；独立函数便于测试）。"""
+    import zlib
+    return zlib.crc32(f"{sense_row['verb']}-{sense_row['sense_index']}-p"
+                      .encode("utf-8"))
+
+
+def clear_demo_data() -> Dict[str, int]:
+    """清除全部演示数据（演示编码 / 演示批次及其运行 / 演示聚类运行）。
+
+    只动 coder_id=-1/-2 与演示批次（coder_primary_id=-1）——真实研究数据
+    零触碰。返回各类删除计数。
+    """
+    counts = {"codings": 0, "batches": 0, "runs": 0}
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM hcd_feature_codings WHERE coder_id IN (-1, -2)")
+            counts["codings"] = int(cursor.rowcount or 0)
+            cursor.execute(
+                "DELETE FROM hcd_iaa_batches WHERE coder_primary_id = -1")
+            counts["batches"] = int(cursor.rowcount or 0)
+            cursor.execute("DELETE FROM hcd_cluster_runs WHERE coder_id = -1")
+            counts["runs"] = int(cursor.rowcount or 0)
+        return counts
+    except Exception as e:
+        logger.error(f"clear_demo_data failed: {e}")
+        return counts
+
+
 def list_levin_classes() -> List[str]:
     """Levin 类别去重清单（过滤器选项；失败返回 []）。"""
     try:
