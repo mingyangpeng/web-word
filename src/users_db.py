@@ -589,6 +589,39 @@ def verify_login_full(username: str, password: str) -> Optional[Dict[str, Any]]:
     }
 
 
+def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
+    """按 id 取账号（batch64 会话恢复用；verify_login_full 同形状 + active）。
+
+    Returns:
+        dict | None: {id, username, display_name, role, active, roles}；
+        无此账号/已停用/库不可用返回 None（fail-closed——恢复链据此拒绝）。
+    """
+    if not isinstance(user_id, int) or user_id <= 0:
+        return None
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT id, username, display_name, role, active "
+                "FROM users WHERE id = %s",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+    except Exception as e:
+        logger.error(f"get_user_by_id 查询失败: {e}")
+        return None
+    if row is None or not int(row.get("active") or 0):
+        return None
+    # roles 走 list_roles（user_roles 表 + legacy role 列映射兜底，与登录同源）
+    return {
+        "id": int(row["id"]),
+        "username": row["username"],
+        "display_name": row["display_name"],
+        "role": row["role"],
+        "active": True,
+        "roles": list_roles(user_id),
+    }
+
+
 def create_user(username: str, password: str, display_name: str,
                 role: str = "viewer",
                 created_by: Optional[int] = None,

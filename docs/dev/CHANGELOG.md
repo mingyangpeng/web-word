@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2026-11-19 · 批次 64：两 bug 修复（刷新掉登录/图谱不显词）＋ hcd 步骤 4 语义分析实装＋步骤 6 辅助跳转
+
+- **bug① 刷新掉登录（根因=历来设计：登录态仅在 st.session_state，F5=新会话；规范 §6-5「MVP 不做 cookie 持久化」）→ 升级为 opt-in 记住登录**：新模块 src/session_db.py（user_sessions 表：token 只存 SHA-256 hash、TTL 30 天、resolve 认未过期未撤销、purge GC）+ app.py 登录勾「记住登录（30 天）」→ create_session + cookie 延迟写（_pending_session_cookie 落会话、main() 下一轮渲染 JS——st.rerun 会丢弃本轮组件）；_restore_session_from_cookie 在 render_sidebar 前按 cookie 恢复（get_user_by_id 形状同登录，_USER_DB_BACKED 置位 → _refresh_session_user 实时角色回查免费继承）；登出双清（revoke_session + JS 清 cookie，防重放）；改密轮换 revoke_all_for_user；同源 iframe JS 桥写 cookie（section_dock 先例，零新依赖）；全链 fail-open（无 cookie/表未建=旧「刷新需重登」行为）；users_db 补 get_user_by_id；表锚点 63→64 授权
+- **bug② 知识图谱不显词（数据完好——07:59 产物含 171 词/1935 边/12 簇全量载荷，探针 200）→ 根因=两把 prune 跨家族互删**：_prune_old_graphs 与 _prune_cluster_graphs 都匹配双前缀（RV12-5 放宽引入），图谱页与搜索页词簇图互删对方刚生成产物，删落窗口内 iframe 404 且 st.iframe 同 src 不重取 → 空白钉死。修复：各管各家族（word_graph_* / cluster_graph_*）；.gitignore 补 cluster_graph_*.html；用户 F5 一次即恢复
+- **hcd 步骤 4 语义分析实装**（tab④ 替换占位）：src/hcd_cluster.py（只 import cluster_analysis 纯函数，cs 取数不进 hcd 链路；value_types/ranges 直派生 HCD_FEATURES，**不建 configs 包**——15 码与 motion 全同避 resolve_pack 误配）——load_hcd_matrix 完整率闸（缺码义位剔除+ok=False）→ gower_matrix → average 联接 → dendro dict（键契约对齐 build_dendrogram_data）→ recut_clusters k 滑块（st.cache_data 缓存 290×290 方阵）→ compute_hcd_typicality（medoid+三分位）→ build_sense_graph_data（经典 MDS+medoid 星标）→ save_hcd_cluster_run 三表单事务（tier/gower_to_medoid 快照，next_interactive_version 复用）→ G3 分立复核 merge/split 直调 + 簇锁定（reviewer+，α 达标硬闸 batch_has_passed；锁定簇流入⑤）
+- **hcd_db +3 表**（hcd_cluster_runs/clusters/members，家族 9 表；UNIQUE(language,version)、clusters.locked G3 闸列、members tier 快照）+ list_coding_coders；hcd_db docstring/HCD_SCHEMA/ARCHITECTURE/status.sh 锚点口径同步（70→73 含视图）
+- **tab⑥ 辅助模块实装**：口径说明卡（Word Sketch 词目层不分词义——仅辅助证据）+ search/semantic/graph/corpus 四页跳转（on_click 写会话，RV12-1 纪律）
+- **沙箱测试抓真 bug ×2**：compute_hcd_typicality 距离双下标未映射全局（medoid 自距离 0.9≠0）＋ reassign SELECT 漏 cluster_no 列——test_hcd_cluster 10 用例（完整率闸/dendro 契约/ranking 升序与 tier 域/保存幂等版本/锁定翻转/merge+split/fail-open）；test_session_db 9 用例（roundtrip/唯一 token/撤销幂等/过期/轮换/GC/fail-open）
+- 全量 **3268 passed / 0 failed**（+19：session_db 9 + hcd_cluster 10）
+
 ## 2026-11-18 · 批次 63-cont：hcd 平台 review 修复＋d2 数据实导＋数据设计文档
 
 - **review 修复**（自查×7 + 独立子代理二审 P0×2/P1×5/P2×7 全部落地）：**P0** ①get_iaa_batch 补 n_sample/sense_id_list 派生键（缺失则③信度 tab 一进即 KeyError 崩页）②编码表单 18 widget+备注+保存键全部带义位 id（原 key 跨义位残留——保存后跳下一义位再点保存会把上一条的编码写进新义位）；**P1** ③radio label 可见化（label_visibility=collapsed 连 help 气泡一起 display:none——编码手册判定标准/示例/易错点全被隐藏）④导出补 reviewer+ 闸门 ⑤upsert_senses 事务化+fail-open（半途异常整体回滚、失败返回 None 不再 raise 崩导入段）⑥update_sense_metadata rowcount=0 补存在性 SELECT（无值变更重导曾全表误报 missing）⑦value 特征 help 空 en 参数；**自查** uploader 后置清空移除 / data_editor key 绑过滤组合 / _validate_payload 值域按特征 options 收紧 / LIKE 接 db_utils._escape_like+ESCAPE '!' / badge html.escape / 区头 H3 统一；**P2** ensure 进程哨兵（测试 fixture 相应重置）/ auto_bind 竞态 rowcount 校验 / batch_has_passed SQL 直判（labels 循环不再全量拉 JSON）/ 批次名单按 effective_six_roles 口径 / 剔除强制原因类型 / PermissionError 统一 _gate 包装转 ⛔ 提示（template_engine 先例）

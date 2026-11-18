@@ -10,8 +10,11 @@
   ③ 信度核验 —— 分层随机抽样批次（默认 50 条、seed 留档可复现），副标注者
      平台内补标，Krippendorff's α（复用 reliability.compute_alpha），α≥0.7 达标，
      达标后导出最终语义特征矩阵。
-  ④-⑦ 聚类与图谱 / 图式与释义模板 / 辅助模块 / 复现材料导出 —— 建设中占位
-     （步骤 4-7 属后续批次；实现时避免与 cluster_analysis 重名冲突）。
+  ④ 聚类与图谱 —— 步骤 4 已实装（batch64）：Gower+UPGMA 谱系树交互切割
+     （k=5 探索性）→ medoid 三分位原型/次典型/边缘 → MDS 义位图谱 →
+     G3 分立复核 merge/split/keep → 簇锁定（α 达标硬闸，锁定簇流入⑤）。
+  ⑤ 图式与释义模板 / ⑦ 复现材料导出 —— 建设中占位（batch65）。
+  ⑥ 辅助模块 —— 步骤 6 已实装（batch64）：口径说明卡 + 平台内跳转。
 
 权限口径（页面可见 = NEW_ROLES 登录可见；页内纵深防御）：
   导入 sys_admin/dict_admin；甄别判定 editor+；特征编码 annotator+
@@ -29,7 +32,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 import streamlit as st
 
-from src import hcd_db, ui_kit
+from src import hcd_cluster, hcd_db, ui_kit
+from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 hcd 链路）
+    RECUT_K_MAX,
+    _render_tier_bars,  # noqa: PLC2701 —— 项目内复用，消费本模块产出的 ranking 形状
+)
 from src.db_utils import current_user as _current_user
 from src.design_system import HEADER_H1, HEADER_H3, get_badge_html
 from src.guards import require_role_interactive
@@ -110,22 +117,14 @@ def render_hcd_platform_page() -> None:
     with tabs[2]:
         _render_tab_reliability(me, roles)
     with tabs[3]:
-        _render_placeholder(
-            "步骤 4 · 语义分析（第 5 章）",
-            "Gower 相异度矩阵 + UPGMA 层次聚类 → 谱系树交互切割（k=5 探索性）"
-            "→ medoid 原型识别 → MDS 义位图谱 → G3 闸门人工复核 merge/split/keep。"
-            "前置条件：③ 信度达标并锁定编码矩阵。")
+        _render_tab_clustering(me, roles)
     with tabs[4]:
         _render_placeholder(
             "步骤 5 · 共享事件图式 + 释义模板（第 6 章）",
             "锁定子簇的共享母图式提取 → 多维释义模板生成（母图式 + 可变参数槽）"
             "→ 人工修订定稿（AI 仅参考草稿）→ 与 OALD10 释义对照出论文表 2 案例。")
     with tabs[5]:
-        _render_placeholder(
-            "步骤 6 · 配套辅助模块（第 7 章）",
-            "搜索释义界面（四要素分解释义/词簇图/例句演示）、语料数据集界面"
-            "（Sketch-Engine enTenTen21 Word Sketch 搭配 → 四类意象图式重心得分，"
-            "仅辅助证据不自动赋值）、语义检索与知识图谱辅助辨析。")
+        _render_tab_auxiliary()
     with tabs[6]:
         _render_placeholder(
             "步骤 7 · 导出全部复现材料（论文补充材料）",
@@ -903,3 +902,358 @@ def _render_matrix_export(batch: Dict[str, Any], latest_run: Dict[str, Any]) -> 
         "A1-A3 仅核验）；取主标注者编码；批次运行 #{run} 达标（α={ov}）。",
         "Matrix: retained senses × 18 columns; primary coder's coding.",
     ).format(run=latest_run["id"], ov=latest_run.get("overall_alpha")))
+
+
+# ============================================
+# ④ 语义分析（步骤 4：Gower/UPGMA/谱系树/MDS/原型/G3 锁定）
+# ============================================
+
+def _pick_matrix_coder(me: Dict[str, Any]) -> Optional[int]:
+    """聚类矩阵来源标注者：最新批次主标注者优先，否则首位落码者。"""
+    batches = hcd_db.list_iaa_batches()
+    for b in batches:
+        if b.get("coder_primary_id"):
+            return int(b["coder_primary_id"])
+    coders = hcd_db.list_coding_coders()
+    if int(me["id"]) in coders:
+        return int(me["id"])
+    return coders[0] if coders else None
+
+
+@st.cache_data(show_spinner=False)
+def _build_dendro_cached(matrix: Dict[str, Any], k: int) -> Dict[str, Any]:
+    """谱系树计算缓存（Gower 方阵 290×290 不随每次 rerun 重算）。"""
+    return hcd_cluster.build_hcd_dendrogram(matrix, k=k)
+
+
+def _render_hcd_dendrogram(dendro: Dict[str, Any]) -> None:
+    """🌳 谱系树（plotly create_dendrogram + k 切分参考线；hcd 精简版）。"""
+    import numpy as np
+
+    from plotly.figure_factory import create_dendrogram
+
+    k = dendro.get("k")
+    cut = dendro.get("cut_height")
+    fig = create_dendrogram(
+        np.asarray(dendro["distance_matrix"], dtype=float),
+        distfun=lambda x: np.asarray(x),  # 方阵直传（plotly distfun 收紧缩向量）
+        linkagefun=_hcd_linkage_fun,
+        labels=dendro["labels"],
+        color_threshold=cut,
+    )
+    if cut is not None:
+        fig.add_hline(y=cut, line_dash="dash", line_color="#c53030",
+                      annotation_text=f"k={k} 探索性切分参考线",
+                      annotation_position="top right")
+    fig.update_layout(height=560, margin=dict(l=10, r=10, t=40, b=10),
+                      xaxis=dict(tickfont=dict(size=9)), plot_bgcolor="#ffffff")
+    st.plotly_chart(fig, use_container_width=True)
+    coph = dendro.get("cophenetic")
+    coph_note = (f"cophenetic 共表相关系数 {coph:.3f}（越高树越保真两两距离）。"
+                 if coph else "")
+    st.caption(_t(
+        f"方法：Gower 相异度（binary/nominal 不一致记 1，ordinal 归一差值）"
+        f"+ average 联接（UPGMA），共 {dendro['n_senses']} 个义位、"
+        f"{len(dendro['linkage'])} 次合并。{coph_note}层次树支持任意高度切割，"
+        f"k=5 是论文试点的探索性解，不是唯一正确答案。", ""))
+
+
+def _hcd_linkage_fun(condensed):
+    """plotly linkagefun 回调：紧凑距离向量 → average 联接（复用纯函数）。"""
+    from scipy.cluster.hierarchy import linkage as _scipy_linkage
+
+    return _scipy_linkage(condensed, method="average")
+
+
+def _render_hcd_graph(graph: Dict[str, Any]) -> None:
+    """🕸️ 义位图谱（经典 MDS 前两轴散点：簇着色 + medoid 星标大标记）。"""
+    import plotly.express as px
+
+    if not graph or not graph.get("nodes"):
+        st.warning(_t("图谱数据不足（成员少于 2 个）。"))
+        return
+    nodes = graph["nodes"]
+    df = pd.DataFrame([{
+        "x": n["x"], "y": n["y"], "簇": f"簇{n['cluster_no']}",
+        "义位": n["label"], "medoid": bool(n.get("is_medoid")),
+        "sense_id": n.get("sense_id"),
+    } for n in nodes])
+    fig = px.scatter(df, x="x", y="y", color="簇", text="义位",
+                     symbol="medoid",
+                     symbol_map={True: "star", False: "circle"},
+                     size="medoid", size_map={True: 18, False: 8},
+                     hover_data={"x": ":.3f", "y": ":.3f", "sense_id": True},
+                     template="plotly_white")
+    fig.update_traces(textposition="top center", textfont_size=9)
+    fig.update_layout(height=560, margin=dict(l=10, r=10, t=30, b=10))
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption(_t(
+        f"经典 MDS（Torgerson）前两主轴，解释率 "
+        f"{float(graph.get('explained') or 0) * 100:.1f}%——两维投影不保证 "
+        f"「原型几何居中」，以 medoid 星标呈现；边=簇内两两 Gower 距离"
+        f"（前 {len(graph.get('edges') or [])} 条，明细见运行导出）。", ""))
+
+
+def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
+    """步骤 4：谱系树/典型性/义位图谱/分立复核与锁定（闸门：编码完整率）。"""
+    if not hcd_cluster.HAS_SCIPY:
+        st.warning(_t("scipy 未安装，语义分析不可用（pip install scipy）。"))
+        return
+    coder_id = _pick_matrix_coder(me)
+    if coder_id is None:
+        st.info(_t("尚无任何编码——先在「② 语义特征标注」完成编码，"
+                   "再回来做聚类。"))
+        return
+    matrix = hcd_cluster.load_hcd_matrix(coder_id)
+    if not matrix["ok"]:
+        done = matrix["total"] - matrix["incomplete"]
+        st.warning(_t(
+            "编码矩阵不完整：{done}/{total} 个保留义位的 15 项聚类特征齐全"
+            "（缺 {miss}）——回「②」补标后回来。聚类按标注者 {coder} 的编码计算。",
+            "Coding matrix incomplete: {done}/{total} complete ({miss} missing).",
+        ).format(done=done, total=matrix["total"],
+                 miss=matrix["incomplete"], coder=coder_id))
+        return
+
+    # 信度口径横幅：α 达标是 G3 锁定的硬前置（计算/探索不拦）
+    batches = hcd_db.list_iaa_batches()
+    passed = any(hcd_db.batch_has_passed(b["id"]) for b in batches)
+    if not batches:
+        st.info(_t("尚无信度批次——计算结果仅供内部探索；G3 锁定前须在「③」"
+                   "完成抽样信度核验（α≥0.7）。"))
+    elif not passed:
+        st.warning(_t("信度批次均未达标（α<0.7）——以下结果仅供内部探索，"
+                      "G3 锁定与论文用矩阵须以达标批次为准。"))
+
+    names = _user_name_map()
+    st.caption(_t(
+        "聚类按 {coder} 的编码矩阵计算（Gower 相异度 · 15 项聚类特征，"
+        "A1-A3 仅核验不进矩阵）。", "Matrix from coder {coder}.",
+    ).format(coder=names.get(int(coder_id), str(coder_id))))
+
+    dendro = _build_dendro_cached(matrix, hcd_cluster.DEFAULT_K)
+    if not dendro or not dendro.get("linkage"):
+        st.warning(_t("可聚类成员不足（<2 个）——编码数据异常，请检查②。"))
+        return
+
+    sub = st.tabs(["🌳 谱系树与切割", "🏆 典型性排序", "🕸️ 义位图谱",
+                   "🧬 分立复核与锁定", "🗂️ 运行管理"])
+
+    with sub[0]:
+        k_max = max(2, min(RECUT_K_MAX, dendro["n_senses"]))
+        k_choice = st.slider(
+            _t("切割簇数 k"), 2, k_max, hcd_cluster.DEFAULT_K, key="hcd_recut_k",
+            help=_t("scipy fcluster(maxclust) 对当前谱系树重切（需求探索性解 "
+                    "k=5）；拖动滑块只做轻量切分，不重算 Gower。"))
+        _render_hcd_dendrogram(dendro)
+        recut = hcd_cluster.recut_clusters(dendro, k_choice)
+        if not recut:
+            st.warning(f"k={k_choice} 无法重切。")
+        else:
+            rows = [{"簇": c["cluster_no"], "规模": c["size"],
+                     "medoid": c["medoid"]["verb"] + f"-S{c['medoid']['sense_no']}"
+                     if c["medoid"] else "—"}
+                    for c in recut["clusters"]]
+            st.dataframe(pd.DataFrame(rows), use_container_width=True,
+                         hide_index=True)
+            if _gate(_REVIEWER_PLUS, "保存聚类运行") is not None:
+                if st.button(_t("保存为新运行版本", "Save as new run version"),
+                             key="hcd_btn_save_run", type="primary"):
+                    ranking = hcd_cluster.compute_hcd_typicality(dendro, recut)
+                    run_id = hcd_cluster.save_hcd_cluster_run(
+                        dendro, recut, ranking, created_by=int(me["id"]),
+                        coder_id=int(coder_id))
+                    if run_id:
+                        ui_kit.flash(_t(
+                            "聚类运行 #{id} 已保存（k={k}，{n} 簇）。",
+                            "Run #{id} saved (k={k}, {n} clusters).",
+                        ).format(id=run_id, k=recut["k"],
+                                 n=recut["n_clusters"]))
+                        st.rerun()
+                    else:
+                        st.error(_t("保存失败（版本冲突或数据库异常）。"))
+
+    with sub[1]:
+        recut2 = hcd_cluster.recut_clusters(
+            dendro, st.slider(_t("分组簇数 k（典型性）"), 2, k_max,
+                              hcd_cluster.DEFAULT_K, key="hcd_tier_k"))
+        ranking = hcd_cluster.compute_hcd_typicality(dendro, recut2)
+        if not ranking:
+            st.warning(_t("典型性数据不足。"))
+        else:
+            st.caption(_t(
+                "medoid=簇内到其他成员平均 Gower 距离最小者；tier 三分位："
+                "最近 1/3 原型 / 中 1/3 次典型 / 最远 1/3 边缘"
+                "（需求 §5：按距离三分位自动划分原型/次典型/边缘成员）。"))
+            for cl in ranking:
+                med = cl["medoid"]
+                with st.expander(
+                        f"**{cl['cluster_name']}**（{cl['size']} 义位 · medoid "
+                        f"{med['verb']} {med['gower_to_medoid']:.3f}）",
+                        expanded=False):
+                    _render_tier_bars(cl)
+                    st.dataframe(pd.DataFrame([{
+                        "义位": f"{m['verb']}-S{m['sense_no']} {m['sense_label']}",
+                        "层级": {"prototype": "原型", "typical": "次典型",
+                                 "periphery": "边缘"}.get(m["tier"], m["tier"]),
+                        "到 medoid 距离": round(m["gower_to_medoid"], 4),
+                    } for m in cl["members"]]),
+                        use_container_width=True, hide_index=True)
+
+    with sub[2]:
+        recut3 = hcd_cluster.recut_clusters(
+            dendro, st.slider(_t("分组簇数 k（图谱）"), 2, k_max,
+                              hcd_cluster.DEFAULT_K, key="hcd_graph_k"))
+        graph = hcd_cluster.build_hcd_graph(dendro, recut3)
+        _render_hcd_graph(graph)
+
+    with sub[3]:
+        _render_hcd_division(me, roles)
+
+    with sub[4]:
+        runs = hcd_cluster.list_hcd_cluster_runs()
+        if not runs:
+            st.info(_t("尚无已保存运行——在「谱系树与切割」调好 k 后保存。"))
+        else:
+            st.dataframe(pd.DataFrame([{
+                "运行": f"#{r['id']}", "版本": r["version"],
+                "算法": r["algorithm"], "义位数": r["n_senses"],
+                "簇数": r["n_clusters"], "已锁定": r["n_locked"],
+                "时间": r["created_at"],
+            } for r in runs]), use_container_width=True, hide_index=True)
+
+
+def _render_hcd_division(me: Dict[str, Any], roles: set) -> None:
+    """🧬 G3 分立复核（merge/split/keep）+ 簇锁定（硬闸：α 达标批次存在）。"""
+    runs = hcd_cluster.list_hcd_cluster_runs()
+    if not runs:
+        st.info(_t("尚无已保存运行——先在「谱系树与切割」保存一次运行。"))
+        return
+    run_id = st.selectbox(_t("选择运行", "Select run"),
+                          [r["id"] for r in runs],
+                          format_func=lambda rid: f"#{rid} "
+                          f"{next((r['version'] for r in runs if r['id'] == rid), '')}",
+                          key="hcd_div_run")
+    run = hcd_cluster.get_hcd_cluster_run(int(run_id))
+    if not run or not run.get("clusters"):
+        st.warning(_t("运行数据读取失败。"))
+        return
+    alpha_ok = any(hcd_db.batch_has_passed(b["id"]) for b in hcd_db.list_iaa_batches())
+    clusters = run["clusters"]
+    labels = {c["cluster_no"]: c["name"] for c in clusters}
+
+    if not alpha_ok:
+        st.warning(_t(
+            "锁定闸门未开：需存在 α≥0.7 达标批次（「③」运行信度后回来自动解锁）"
+            "——merge/split 调整不受限。",
+            "Lock gate closed: a passed α batch is required."))
+    locked_cnt = hcd_cluster.count_locked_clusters(int(run_id))
+    st.caption(_t("已锁定 {n}/{m} 簇——锁定簇流入「⑤ 图式与释义模板」。",
+                  "{n}/{m} clusters locked.").format(
+                      n=locked_cnt, m=len(clusters)))
+
+    can_edit = bool(_EDITOR_PLUS & roles)
+    sel_no = st.selectbox(_t("选择簇", "Select cluster"),
+                          list(labels.keys()),
+                          format_func=lambda no: labels[no], key="hcd_div_cluster")
+    cluster = next(c for c in clusters if c["cluster_no"] == sel_no)
+    badge = ("　" + get_badge_html("🔒 已锁定", "#2f855a")) if cluster["locked"] else ""
+    st.markdown(f"**{cluster['name']}**（{cluster['size']} 义位）{badge}")
+
+    if can_edit:
+        edited = st.data_editor(
+            pd.DataFrame([{
+                "sense_id": m["sense_id"],
+                "义位": f"{m['verb']}-S{m['sense_index']} {m['sense_label']}",
+                "tier": m["tier"] or "—",
+                "操作": "保留",
+                "目标簇": "",
+            } for m in cluster["members"]]),
+            use_container_width=True, hide_index=True,
+            column_config={
+                "sense_id": st.column_config.NumberColumn(disabled=True),
+                "义位": st.column_config.TextColumn(disabled=True),
+                "tier": st.column_config.TextColumn(disabled=True),
+                "操作": st.column_config.SelectboxColumn(
+                    options=["保留", "并入其他簇", "拆分为单例"], required=True),
+                "目标簇": st.column_config.SelectboxColumn(
+                    options=[f"簇{no}" for no in labels if no != sel_no]),
+            },
+            key=f"hcd_div_editor_{run_id}_{sel_no}")
+        actions = [(int(r["sense_id"]), r["操作"], r["目标簇"])
+                   for _, r in edited.iterrows() if r["操作"] != "保留"]
+        if st.button(_t("应用调整（merge/split）", "Apply merge/split"),
+                     key="hcd_btn_div_apply", disabled=not actions):
+            if _gate(_EDITOR_PLUS, "分立复核调整") is None:
+                return
+            ok = fail = 0
+            for sid, op, target in actions:
+                if op == "并入其他簇":
+                    target_no = int(str(target).replace("簇", "") or 0)
+                    done = (hcd_cluster.reassign_hcd_member(
+                        sid, int(run_id), target_no)
+                        if target_no else False)
+                else:  # 拆分为单例
+                    done = hcd_cluster.split_hcd_member(sid, int(run_id)) is not None
+                ok += 1 if done else 0
+                fail += 0 if done else 1
+            hcd_cluster.refresh_hcd_cluster_sizes(int(run_id))
+            if fail:
+                st.error(_t("部分调整失败（{fail} 条——目标簇重复/数据异常）。",
+                            ).format(fail=fail))
+            else:
+                ui_kit.flash(_t("分立复核调整完成：{n} 条生效。",
+                                ).format(n=ok))
+            st.rerun()
+    else:
+        st.dataframe(pd.DataFrame([{
+            "义位": f"{m['verb']}-S{m['sense_index']} {m['sense_label']}",
+            "tier": m["tier"] or "—",
+        } for m in cluster["members"]]), use_container_width=True,
+            hide_index=True)
+
+    # 簇锁定（reviewer+ + α 达标硬闸）
+    if not (_REVIEWER_PLUS & roles):
+        return
+    st.markdown("---")
+    lock_it = st.toggle(_t("锁定本簇（G3 复核完成）", "Lock this cluster"),
+                        value=bool(cluster["locked"]),
+                        key=f"hcd_lock_{run_id}_{sel_no}",
+                        disabled=not alpha_ok)
+    if lock_it != bool(cluster["locked"]):
+        if hcd_cluster.set_hcd_cluster_locked(
+                int(cluster["cluster_id"]), lock_it, locked_by=int(me["id"])):
+            ui_kit.flash(_t("簇 {name} 已{state}。",
+                            ).format(name=cluster["name"],
+                                     state="锁定" if lock_it else "解锁"))
+            st.rerun()
+
+
+# ============================================
+# ⑥ 辅助模块（步骤 6：演示面 + 跳转，不做主流程产出）
+# ============================================
+
+def _render_tab_auxiliary() -> None:
+    """步骤 6 配套辅助模块：口径说明 + 平台内跳转（全部为独立页面）。"""
+    st.info(_t(
+        "辅助模块用于核验与论文截图演示，**不作为主建模链路的产出**：语料是"
+        "词目层数据（Word Sketch 不分词义），只作为义位图式判定的辅助证据，"
+        "最终图式以人工标注为准。",
+        "Auxiliary modules are for demonstration only (lemma-level corpus "
+        "data; final schemas are human-annotated)."))
+    cards = [
+        ("search", "🔍 搜索释义", "输入动词查看四要素结构化分解释义、词簇图、例句"),
+        ("semantic", "💬 以句搜义", "一句话描述 → Gower 最近邻反查义位，辅助辨析"),
+        ("graph", "🕸️ 知识图谱", "171 词力导向图（词簇/词间关系）辅助观察语义网络"),
+        ("corpus", "📊 语料数据集", "enTenTen21 Word Sketch：词频/图式重心得分/逐槽搭配"),
+    ]
+    cols = st.columns(2)
+    for col, (page_key, title, desc) in zip([cols[0], cols[1], cols[0], cols[1]], cards):
+        with col:
+            with st.container(border=True):
+                st.markdown(f"**{title}**")
+                st.caption(desc)
+                st.button(_t("前往使用", "Open"), key=f"hcd_aux_{page_key}",
+                          use_container_width=True,
+                          on_click=lambda pk=page_key:
+                          st.session_state.update(page=pk))

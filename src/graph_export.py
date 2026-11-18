@@ -678,14 +678,18 @@ def ensure_graph_html(graph: Dict[str, Any], force: bool = False, lang: str = "z
 def _prune_old_graphs(keep: str) -> None:
     """删掉旧指纹的图谱文件，避免 static/ 越积越多。
 
-    RV12-5：匹配放宽 —— 词簇图（cluster_graph_）与 .tmp 中间文件一并回收。
-    写图谱是「先写 path + '.tmp' 再 os.replace 原子替换」，进程在写入中途
-    被打断时残缺 .tmp 永远不会被 replace，旧口径只清 *.html 会让它永久滞留。
-    keep 例外逻辑不变（当前指纹的 .html 不动；.tmp 不会等于 keep）。
+    RV12-5：.tmp 中间文件一并回收 —— 写图谱是「先写 path + '.tmp' 再
+    os.replace 原子替换」，进程在写入中途被打断时残缺 .tmp 永远不会被
+    replace，旧口径只清 *.html 会让它永久滞留。
+    batch64 修正：**只删本家族（word_graph_）**——RV12-5 曾把两把 prune
+    都放宽到双前缀（word_graph_/cluster_graph_），结果图谱页与搜索页的
+    词簇图互相删对方刚生成的产物，删除落进「返回 URL → 浏览器 GET iframe」
+    窗口时 iframe 404，且 st.iframe 同 src 不重取 → 空白钉死（线上实测的
+    「知识图谱不显示词」根因）。keep 例外逻辑不变（当前指纹的 .html 不动）。
     """
     try:
         for name in os.listdir(STATIC_DIR):
-            if (name.startswith(("word_graph_", "cluster_graph_"))
+            if (name.startswith("word_graph_")
                     and (name.endswith(".html") or name.endswith(".tmp"))
                     and name != keep):
                 os.remove(os.path.join(STATIC_DIR, name))
@@ -2292,12 +2296,13 @@ def ensure_cluster_html(graph: Dict[str, Any], lang: str = "zh") -> str:
 def _prune_cluster_graphs(keep: str) -> None:
     """清理旧指纹的词簇图文件，避免 static/ 越积越多。
 
-    RV12-5：与 _prune_old_graphs 同口径放宽 —— 全库图谱 + 词簇图两类文件
-    （含写中断残留的 .tmp 中间件）都清，keep 例外逻辑不变。
+    RV12-5：.tmp 中间文件一并回收（写中断残留），keep 例外逻辑不变。
+    batch64 修正：**只删本家族（cluster_graph_）**——与 _prune_old_graphs
+    的跨家族互删缺陷同源（见其 docstring），两把 prune 各管各的家族。
     """
     try:
         for name in os.listdir(STATIC_DIR):
-            if (name.startswith(("word_graph_", "cluster_graph_"))
+            if (name.startswith("cluster_graph_")
                     and (name.endswith(".html") or name.endswith(".tmp"))
                     and name != keep):
                 os.remove(os.path.join(STATIC_DIR, name))

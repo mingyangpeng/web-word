@@ -1,0 +1,158 @@
+"""session_db 会话持久化测试（src/session_db.py）—— 沙箱库 + 纯函数两层。
+
+batch64「记住我」的服务端会话层：token 明文只回一次、库里仅 SHA-256 hash、
+resolve 只认未过期未撤销、revoke 幂等、改密轮换 revoke_all、GC 清过期。
+
+沙箱库 web_word_session_test（test_users_db 同手法：monkeypatch
+db.MYSQL_DATABASE，池按键隔离，跑完 DROP）；无库环境 skip，CI 全绿。
+"""
+
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import src.mysql_db as db  # noqa: E402
+from src import session_db  # noqa: E402
+
+TEST_DB = "web_word_session_test"
+
+
+@pytest.fixture
+def session_sandbox(monkeypatch):
+    """建空沙箱库并让 mysql_db 指向它（跑完 DROP；ensure 哨兵按沙箱重置）。"""
+    import pymysql
+
+    conn = None
+    try:
+        conn = pymysql.connect(
+            host=db.MYSQL_HOST, port=db.MYSQL_PORT,
+            user=db.MYSQL_USER, password=db.MYSQL_PASSWORD,
+            charset=db.MYSQL_CHARSET,
+            cursorclass=pymysql.cursors.DictCursor, connect_timeout=3,
+        )
+        cur = conn.cursor()
+        cur.execute(f"DROP DATABASE IF EXISTS {TEST_DB}")
+        cur.execute(f"CREATE DATABASE {TEST_DB} CHARACTER SET utf8mb4 "
+                    f"COLLATE utf8mb4_unicode_ci")
+    except pymysql.err.OperationalError as e:
+        pytest.skip(f"MySQL 不可用或账号无建库权限，跳过 session 集成测试: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+    monkeypatch.setattr(db, "MYSQL_DATABASE", TEST_DB)
+    # ensure 哨兵按沙箱重置（同 test_hcd_db：切库后哨兵不清会导致缺表）
+    monkeypatch.setattr(session_db, "_TABLES_ENSURED", False)
+    yield
+    conn = pymysql.connect(
+        host=db.MYSQL_HOST, port=db.MYSQL_PORT,
+        user=db.MYSQL_USER, password=db.MYSQL_PASSWORD,
+        charset=db.MYSQL_CHARSET,
+        cursorclass=pymysql.cursors.DictCursor, connect_timeout=3,
+        autocommit=True,
+    )
+    conn.cursor().execute(f"DROP DATABASE IF EXISTS {TEST_DB}")
+    conn.close()
+
+
+class TestSessionLifecycle:
+    """建会话 → 解析 → 撤销 / 过期 / 轮换 / GC 全生命周期。"""
+
+    def test_create_resolve_roundtrip(self, session_sandbox):
+        assert session_db.ensure_session_table() is True
+        token = session_db.create_session(7)
+        assert token, "create_session 必须返回明文 token（仅此一次）"
+        # token 明文不入库：库里查不到明文串
+        with db.get_db_cursor() as cur:
+            cur.execute("SELECT token_hash FROM user_sessions")
+            hashes = [r["token_hash"] for r in cur.fetchall()]
+        assert all(token != h for h in hashes)
+        assert len(hashes[0]) == 64  # sha256 十六进制
+        assert session_db.resolve_session(token) == 7
+        # 假 token / 空 token 一律 None
+        assert session_db.resolve_session("forged-token") is None
+        assert session_db.resolve_session("") is None
+        assert session_db.resolve_session(None) is None  # type: ignore[arg-type]
+
+    def test_unique_tokens(self, session_sandbox):
+        session_db.ensure_session_table()
+        tokens = {session_db.create_session(7) for _ in range(5)}
+        assert len(tokens) == 5 and None not in tokens
+
+    def test_revoke_blocks_resolve(self, session_sandbox):
+        session_db.ensure_session_table()
+        token = session_db.create_session(7)
+        assert session_db.resolve_session(token) == 7
+        assert session_db.revoke_session(token) is True
+        assert session_db.resolve_session(token) is None
+        # 幂等：重复撤销仍 True（登出双清安全口径）
+        assert session_db.revoke_session(token) is True
+
+    def test_expired_token_not_resolvable(self, session_sandbox):
+        session_db.ensure_session_table()
+        # 负 TTL → expires_at 在过去
+        token = session_db.create_session(7, days=-1)
+        assert token is not None
+        assert session_db.resolve_session(token) is None
+
+    def test_revoke_all_for_user(self, session_sandbox):
+        session_db.ensure_session_table()
+        tokens = [session_db.create_session(7) for _ in range(3)]
+        other = session_db.create_session(8)
+        assert session_db.revoke_all_for_user(7) == 3
+        assert all(session_db.resolve_session(t) is None for t in tokens)
+        assert session_db.resolve_session(other) == 8  # 其他用户不受影响
+        assert session_db.revoke_all_for_user(0) == 0   # 非法 id 拒绝
+
+    def test_purge_expired(self, session_sandbox):
+        session_db.ensure_session_table()
+        token = session_db.create_session(7)
+        # 直接 INSERT 过期行（create_session 自带 GC，负 TTL 行会被自己的
+        # 创建流程即时清掉——绕开它才能测 purge 本体）
+        with db.get_db_cursor() as cur:
+            cur.execute(
+                "INSERT INTO user_sessions (user_id, token_hash, expires_at) "
+                "VALUES (7, SHA2('expired-row', 256), NOW() - INTERVAL 1 DAY)"
+            )
+            cur.execute(
+                "INSERT INTO user_sessions (user_id, token_hash, expires_at) "
+                "VALUES (8, SHA2('revoked', 256), NOW() + INTERVAL 1 DAY)"
+            )
+            cur.execute(
+                "UPDATE user_sessions SET revoked_at = NOW() - INTERVAL 10 DAY "
+                "WHERE token_hash = SHA2('revoked', 256)"
+            )
+        # 清 1 过期 + 1 撤销超 7 天；有效会话留下
+        assert session_db.purge_expired() >= 2
+        assert session_db.resolve_session(token) == 7
+
+    def test_invalid_user_id_rejected(self, session_sandbox):
+        session_db.ensure_session_table()
+        assert session_db.create_session(0) is None
+        assert session_db.create_session(-1) is None
+        assert session_db.create_session(None) is None  # type: ignore[arg-type]
+
+
+class TestFailOpen:
+    """降级纪律：表未建/库不可用一律安全默认，不阻断登录主链。"""
+
+    def test_reads_fail_open(self, session_sandbox, monkeypatch):
+        def _boom(*a, **k):
+            raise RuntimeError("db unavailable")
+        monkeypatch.setattr(session_db, "get_db_cursor", _boom)
+        assert session_db.resolve_session("t") is None
+        assert session_db.purge_expired() == 0
+        assert session_db.revoke_all_for_user(7) == 0
+
+    def test_writes_fail_open(self, session_sandbox, monkeypatch):
+        def _boom(*a, **k):
+            raise RuntimeError("db unavailable")
+        monkeypatch.setattr(session_db, "get_db_cursor", _boom)
+        assert session_db.create_session(7) is None
+        assert session_db.revoke_session("t") is False
+        # 表未建时（哨兵重置 + 直连坏库）ensure 返回 False 不抛
+        monkeypatch.setattr(session_db, "_TABLES_ENSURED", False)
+        assert session_db.ensure_session_table() is False

@@ -15,7 +15,7 @@ d1 的特征语义不同（P5：路径构型 vs 速度；M3 介质：步行/飞�
 陆地/水/空气/其他），且 cs_sense_features 无 coder 维度、撑不起双人 IAA ——
 两套研究工具不共键不共表，与 oald_senses / word_senses 分表的既定纪律同源。
 
-表结构（6 张，register_tables 挂入 mysql_db.CREATE_TABLES_SQL；ensure 幂等自持）：
+表结构（9 张，register_tables 挂入 mysql_db.CREATE_TABLES_SQL；ensure 幂等自持）：
 
   hcd_senses           义位池：甄别结果落地（保留/剔除 + 剔除原因 + 原型/边界）
   hcd_feature_codings  编码表：sense × feature × coder 三维（双人各存一行组）
@@ -23,6 +23,9 @@ d1 的特征语义不同（P5：路径构型 vs 速度；M3 介质：步行/飞�
   hcd_iaa_batches      抽样批次：分层随机抽样清单 + 主/副标注者
   hcd_iaa_runs         信度运行：一批次多次运行（修订 → 重检留痕）
   hcd_import_batches   导入台账：文件名/指纹/行数/报告
+  hcd_cluster_runs     步骤 4 聚类运行：Gower+UPGMA 参数/版本/共表系数
+  hcd_clusters         簇：序号/名称/规模 + G3 锁定闸（locked/locked_by）
+  hcd_cluster_members  簇成员：tier 三分位 + 到 medoid 距离（保存时快照）
 
 判定口径（重要）：重导入**不覆盖**已存在义位的 status / reject_reason ——
 xlsx 是初判事实源，平台内的人工翻转判定优先于文件（导入只补元数据）。
@@ -303,6 +306,53 @@ HCD_TABLES_SQL = [
         imported_by INT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    # --- 步骤 4 聚类（batch64）：Gower+UPGMA 运行 / 簇（含 G3 锁定）/ 成员 ---
+    """CREATE TABLE IF NOT EXISTS hcd_cluster_runs (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        language VARCHAR(8) NOT NULL DEFAULT 'en' COMMENT '试点 en',
+        algorithm VARCHAR(64) NOT NULL DEFAULT 'Gower+average'
+            COMMENT 'Gower 相异度 + average 联接（UPGMA）',
+        params JSON NULL COMMENT '{"k": 5, "method": "average"} 等',
+        cophenetic FLOAT NULL COMMENT '共表相关系数（树保真度）',
+        n_senses INT NOT NULL DEFAULT 0,
+        coder_id INT NULL COMMENT '编码矩阵来源标注者 users.id',
+        version VARCHAR(64) NOT NULL DEFAULT '预编码'
+            COMMENT '预编码 / 交互-时间戳（next_interactive_version 口径）',
+        created_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_hcd_cluster_runs (language, version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_clusters (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        run_id INT NOT NULL,
+        cluster_no INT NOT NULL,
+        name VARCHAR(255) NOT NULL COMMENT '簇名（medoid 摘要）',
+        size INT NOT NULL DEFAULT 0,
+        locked TINYINT(1) NOT NULL DEFAULT 0
+            COMMENT 'G3 闸门：复核完成锁定（前置：批次 α 达标）',
+        locked_by INT NULL,
+        locked_at DATETIME NULL,
+        note TEXT NULL COMMENT '类型学解读（人工填写）',
+        UNIQUE KEY uq_hcd_clusters (run_id, cluster_no),
+        CONSTRAINT fk_hcd_clusters_run FOREIGN KEY (run_id)
+            REFERENCES hcd_cluster_runs(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_cluster_members (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        cluster_id INT NOT NULL,
+        sense_id INT NOT NULL,
+        tier VARCHAR(16) NULL COMMENT 'prototype / typical / periphery（保存时快照）',
+        gower_to_medoid FLOAT NULL COMMENT '到簇 medoid 的 Gower 距离（保存时快照）',
+        UNIQUE KEY uq_hcd_cluster_members (cluster_id, sense_id),
+        INDEX idx_hcd_cluster_members_sense (sense_id),
+        CONSTRAINT fk_hcd_cluster_members_cluster FOREIGN KEY (cluster_id)
+            REFERENCES hcd_clusters(id) ON DELETE CASCADE,
+        CONSTRAINT fk_hcd_cluster_members_sense FOREIGN KEY (sense_id)
+            REFERENCES hcd_senses(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
 ]
 
 
@@ -328,7 +378,7 @@ def ensure_hcd_tables() -> bool:
 
 
 def register_tables() -> None:
-    """把 6 张表注册进 mysql_db 的建表清单（init_database 前调用一次）。
+    """把 9 张表注册进 mysql_db 的建表清单（init_database 前调用一次）。
 
     与 category_study.register_tables 同机制：建表 SQL 单一来源在本模块，
     mysql_db 反向 import 会成环，故由 init_database 显式调用本函数追加。
@@ -693,7 +743,7 @@ def list_coding_versions(sense_id: int, coder_id: int,
                          limit: int = 10) -> List[Dict[str, Any]]:
     """某 (义位, 标注者) 的版本快照（新版在前；payload 反序列化）。
 
-    editor 只回 id 不 join users 表 —— 本模块自持 6 表（沙箱/新库无 users
+    editor 只回 id 不 join users 表 —— 本模块自持 9 表（沙箱/新库无 users
     也能用），展示名由页面层经 users_db.list_users 解析。
     """
     try:
@@ -750,6 +800,19 @@ def get_coded_sense_ids(coder_id: int) -> List[int]:
             return [int(r["sense_id"]) for r in cursor.fetchall()]
     except Exception as e:
         logger.debug(f"get_coded_sense_ids failed: {e}")
+        return []
+
+
+def list_coding_coders() -> List[int]:
+    """已落过编码的标注者 id 清单（步骤 4 矩阵来源选择；失败 []）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT DISTINCT coder_id FROM hcd_feature_codings "
+                "ORDER BY coder_id")
+            return [int(r["coder_id"]) for r in cursor.fetchall()]
+    except Exception as e:
+        logger.debug(f"list_coding_coders failed: {e}")
         return []
 
 
@@ -829,7 +892,7 @@ def _parse_batch_sense_ids(batch: Dict[str, Any]) -> List[int]:
 def get_iaa_batch(batch_id: int) -> Optional[Dict[str, Any]]:
     """单批次明细（sense_ids 反序列化为 int 清单）。
 
-    不 join users 表（本模块自持 6 表，沙箱/新库无 users 也可用）——
+    不 join users 表（本模块自持 9 表，沙箱/新库无 users 也可用）——
     标注者展示名由页面层经 users_db.list_users 解析。
     """
     try:

@@ -274,3 +274,8 @@ GRANT ALL PRIVILEGES ON `web\_word\_pageplug\_test`.* TO 'web_word_user'@'%';
 GRANT ALL PRIVILEGES ON `web\_word\_hcd\_test`.* TO 'web_word_user'@'localhost';
 GRANT ALL PRIVILEGES ON `web\_word\_hcd\_test`.* TO 'web_word_user'@'127.0.0.1';
 GRANT ALL PRIVILEGES ON `web\_word\_hcd\_test`.* TO 'web_word_user'@'%';
+
+-- 批次 64：记住我会话表（src/session_db.py → tests/test_session_db.py 沙箱库）
+GRANT ALL PRIVILEGES ON `web\_word\_session\_test`.* TO 'web_word_user'@'localhost';
+GRANT ALL PRIVILEGES ON `web\_word\_session\_test`.* TO 'web_word_user'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON `web\_word\_session\_test`.* TO 'web_word_user'@'%';

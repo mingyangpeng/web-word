@@ -49,6 +49,7 @@ from src.users_db import (
     change_password,
     effective_six_roles,
     ensure_user_tables,
+    get_user_by_id,
     get_user_role,
     is_using_default_password,
     list_roles,
@@ -71,6 +72,8 @@ from src.annotation_flow import (
 # FX-45 任务 1：draft_states 第二消费面（标注表单暂存/恢复/提交清除；第一
 # 消费面 = writing_pages FX-39 撰写台，API 单一实现点在 user_context_db）。
 from src import user_context_db
+from src import session_db  # batch64「记住我」：会话表 + token 解析
+from src import cookie_bridge  # batch64：记住我的 cookie 读写桥（独立于 app.py 哨兵）
 from src.reliability import render_reliability_page
 from src.hcd_platform_page import render_hcd_platform_page
 from src.cluster_analysis import render_semantic_analysis_page
@@ -229,9 +232,69 @@ _LOGOUT_KEEP_KEYS = frozenset({
 # 一次性登出提示旗标（R1-6 全清配套；_logout 落、main() pop 即消费）
 _LOGOUT_FLASH_KEY = "_logout_flash"
 
+# ============================================
+# 会话持久化（batch64「记住我」）—— cookie 桥 + 恢复链
+# ============================================
+# 规范演进：§6-5 曾定「MVP 不做 cookie 持久化」（st.session_state 天性：
+# F5=新会话，登录态丢失）。batch64 按用户决策升级为 opt-in 记住登录：
+# 登录勾选 → session_db.create_session（服务端会话表，库只存 token hash）
+# → 同源 iframe JS 桥写 cookie；新会话启动时 _restore_session_from_cookie()
+# 按 cookie 恢复 user（get_user_by_id，形状同登录），随后 _refresh_session_user
+# 每轮实时回查角色/停用——停用/改角色立即失效免费继承。登出双清：撤销服务端
+# 会话 + JS 清 cookie，防 cookie 残留重放。全链 fail-open：cookie 不可用 =
+# 退回旧的「刷新需重登」行为。
+_PENDING_COOKIE_CLEAR_KEY = "_pending_cookie_clear"  # 登出后下一轮 JS 清 cookie
+# 注：_PENDING_COOKIE_CLEAR_KEY 在 _logout 的全清循环**之后**落会话，不进
+# _LOGOUT_KEEP_KEYS 白名单（进了反而会在登出轮被渲染清 cookie——恰好相反）。
+
+
+def _read_session_cookie() -> Optional[str]:
+    """读浏览器会话 cookie（实现与哨兵说明见 src/cookie_bridge.py——app.py
+    有源级哨兵禁 components.html，cookie 桥独立成模块）。"""
+    return cookie_bridge.read_session_cookie(session_db.SESSION_COOKIE)
+
+
+def _pop_pending_cookie_effects() -> None:
+    """main() 顶部消费待处理 cookie 效果（写/清；渲染层一次性动作）。"""
+    pending_token = st.session_state.pop("_pending_session_cookie", None)
+    if pending_token:
+        cookie_bridge.write_session_cookie_js(
+            session_db.SESSION_COOKIE, pending_token,
+            session_db.SESSION_TTL_DAYS)
+    if st.session_state.pop(_PENDING_COOKIE_CLEAR_KEY, None):
+        cookie_bridge.clear_session_cookie_js(session_db.SESSION_COOKIE)
+
+
+def _restore_session_from_cookie() -> None:
+    """新会话启动时按 cookie 恢复登录态（batch64 记住我的恢复链）。
+
+    时机契约：main() 在 render_sidebar() **之前**调用——恢复出的会话随后
+    由 _refresh_session_user（render_sidebar 内）做当轮实时角色回查，
+    停用/改角色立即失效。user 已在 / 库不可用 / 无 cookie / 登出当轮
+    （_LOGOUT_FLASH_KEY 置位，防「退出→cookie 又把人登回来」循环）全部
+    静默跳过——cookie 恢复是便利不是承诺。
+    """
+    if st.session_state.get("user"):
+        return
+    if not DB_AVAILABLE or st.session_state.get(_LOGOUT_FLASH_KEY):
+        return
+    token = _read_session_cookie()
+    if not token:
+        return
+    user_id = session_db.resolve_session(token)
+    if not user_id:
+        return
+    info = get_user_by_id(user_id)
+    if not info:
+        # 账号已停用/删除：服务端会话立即撤销（下次不再恢复）
+        session_db.revoke_session(token)
+        return
+    st.session_state["user"] = info
+    st.session_state[_USER_DB_BACKED_KEY] = True
+
 
 def _logout() -> None:
-    """退出登录：会话**全清**＋启动白名单（R1-6；规范 §6-5 不做 cookie 持久化）。
+    """退出登录：会话**全清**＋启动白名单（R1-6）＋会话双清（batch64）。
 
     旧实现只 pop user/_user_db_backed 两个键，业务键（查询结果 verb_result /
     show_result、卡片展开态 card_expanded、释义缓存 _display_def_cache、
@@ -239,11 +302,15 @@ def _logout() -> None:
     可见上一用户的工作痕迹。现改为遍历 st.session_state.keys() 快照全清，
     仅保留 _LOGOUT_KEEP_KEYS 三类基建键。
 
-    全清后本就不存在「残留受保护页」可供下一轮登录门拦截，退出动作改为
-    显式落一个一次性提示旗标（_LOGOUT_FLASH_KEY，main() 下一轮 pop 即
-    消费转 st.warning「…请先登录…」）—— 与旧版「残留页登出门提示请先
-    登录」同一用户可见语义（集成断言锁定），只是提示不再依赖残留页。
+    batch64 会话双清：撤销服务端会话（session_db.revoke_session，防 token
+    重放）＋ 落 cookie 清除旗标（main() 下一轮 _pop_pending_cookie_effects
+    渲染 JS 清浏览器 cookie）。规范 §6-5「不做 cookie 持久化」由 batch64
+    记住我升级取代，登出双清是其安全底线。
     """
+    # 会话双清（先于全清读 cookie/user——全清后两者都没了）
+    _token = _read_session_cookie()
+    if _token:
+        session_db.revoke_session(_token)
     # 续接点落盘（FX-29/FX-31 对接：上次位置=上次登出时所在页；写库失败
     # fail-open 不阻断登出——续接点是便利不是承诺）
     try:
@@ -258,6 +325,8 @@ def _logout() -> None:
         if key not in _LOGOUT_KEEP_KEYS:
             st.session_state.pop(key)
     st.session_state[_LOGOUT_FLASH_KEY] = True
+    # cookie 清除落在全清之后（旗标不进白名单——见 _PENDING_COOKIE_CLEAR_KEY 注）
+    st.session_state[_PENDING_COOKIE_CLEAR_KEY] = True
 
 
 def _users_table_reachable() -> bool:
@@ -1912,6 +1981,9 @@ def _render_self_change_password_form(user: Dict[str, Any]) -> None:
         st.sidebar.error(_t("当前密码不正确。"))
         return
     if change_password(uid, new_password, actor=user):
+        # batch64 会话轮换：改密瞬间撤销该用户全部记住我会话（cookie 里的
+        # 旧 token 即刻失效；当前会话是表单鉴权不受影响）
+        session_db.revoke_all_for_user(int(uid))
         st.sidebar.success(_t("✅ 密码已修改，下次登录请使用新密码。"))
     else:
         st.sidebar.error(_t("修改失败（数据库未写入），请重试。"))
@@ -2098,12 +2170,22 @@ def _render_login_section() -> None:
         st.markdown("**" + _t("🔐 登录") + "**")
         username = st.text_input(_t("用户名"), key="login_username", max_chars=50)
         password = st.text_input(_t("密码"), type="password", key="login_password", max_chars=128)
+        remember = st.checkbox(_t("记住登录（30 天）", "Remember me (30 days)"),
+                               value=True, key="login_remember")
         submitted = st.form_submit_button(_t("登录"), use_container_width=True)
     if submitted:
         info = verify_login_full(username or "", password or "")
         if info:
             st.session_state["user"] = info
             st.session_state[_USER_DB_BACKED_KEY] = True
+            # batch64 记住我（opt-in）：勾选则创建服务端会话 + 下一轮 JS 写
+            # cookie（经 _pending_session_cookie 延迟到本次 rerun 之后渲染
+            # —— st.rerun 会丢弃当前轮未展示的组件，cookie JS 必须放下一轮
+            # main() 顶部渲染才真正执行）。未勾选 = 旧行为（刷新需重登）。
+            if remember:
+                token = session_db.create_session(int(info["id"]))
+                if token:
+                    st.session_state["_pending_session_cookie"] = token
             # 登录落地三分支（FX-29，规范 §9 L242）：有待办→协作收件箱；
             # 有续接点→上次位置；首次→搜索释义。只在登录成功这一刻写初始
             # page（RV12-1：切页只在回调/登录一次性写点写会话——按钮式侧边
@@ -4413,6 +4495,11 @@ def main():
     if _page == "category":
         _page = "cluster"
         st.session_state["page"] = "cluster"
+    # batch64「记住我」：先消费待处理 cookie 效果（登录写/登出清），再按
+    # cookie 恢复登录态（新会话/user 缺席时）——恢复须先于 render_sidebar，
+    # 侧边栏登录区与 _refresh_session_user 当轮即见恢复出的会话。
+    _pop_pending_cookie_effects()
+    _restore_session_from_cookie()
     render_sidebar()
     # R1-6 全清配套的一次性登出提示（_logout 落旗标，这里 pop 即消费）：
     # 全清后不再有「残留受保护页」供登录门拦截提示，退出即显式提示会话
