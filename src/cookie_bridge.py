@@ -38,19 +38,22 @@ def read_session_cookie(name: str) -> Optional[str]:
 
 
 def write_session_cookie_js(name: str, token: str, days: int) -> None:
-    """0 高同源 iframe 写 cookie（max-age=days 天；仅 token_urlsafe 字符集）。"""
-    import streamlit.components.v1 as components
+    """同源 srcdoc iframe 写 cookie（max-age=days 天；仅 token_urlsafe 字符集）。
 
+    注入通道必须用 ``st.iframe`` 而非 ``components.html``——Streamlit 1.57
+    实测 components.html 已废弃（每渲染打 DeprecationWarning），**桥脚本
+    不再渲染执行**，cookie 静默写不上（batch64 上线后用户实测「刷新仍掉
+    登录」的根因）。section_dock.py:34-35 同款先例：st.iframe 同源 srcdoc
+    iframe 可操作父文档；height=1 而非 0（st.iframe 校验拒绝 0）。
+    """
     max_age = int(days) * 86400
     js = (f"<script>parent.document.cookie = "
           f"'{name}={token}; path=/; max-age={max_age}; SameSite=Lax';</script>")
-    components.html(js, height=0, width=0)
+    st.iframe(js, height=1)
 
 
 def clear_session_cookie_js(name: str) -> None:
-    """0 高同源 iframe 清 cookie（max-age=0；登出双清的浏览器侧）。"""
-    import streamlit.components.v1 as components
-
+    """同源 srcdoc iframe 清 cookie（max-age=0；登出双清的浏览器侧）。"""
     js = (f"<script>parent.document.cookie = "
           f"'{name}=; path=/; max-age=0; SameSite=Lax';</script>")
-    components.html(js, height=0, width=0)
+    st.iframe(js, height=1)

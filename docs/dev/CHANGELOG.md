@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2026-11-19 · 批次 66-cont：hotfix「记住我」cookie 静默写不上——components.html 1.57 废弃改 st.iframe（浏览器端到端实证）
+
+- **用户实测仍掉登录的根因**：cookie 桥用了 `components.html`——Streamlit 1.57 该 API 已废弃（每渲染 DeprecationWarning），桥脚本**不再渲染执行**，cookie 静默写不上（batch64 的修复通道选错；项目自己在 section_dock.py:34-35 早有记录并已迁 `st.iframe`，本处漏跟）
+- **修复**：src/cookie_bridge.py 写/清通道改 `st.iframe(js, height=1)`（st.iframe 校验拒绝 0 高——section_dock 同款先例：同源 srcdoc iframe 可操作父文档，实测可用）
+- **浏览器端到端实证**（临时 8510 实例 + 测试账号，三连全过）：①登录勾记住登录 → `document.cookie` 出现 `webword_session=…` ②**reload 后侧边栏仍显示已登录用户**（掉登录 bug 修复实证）③退出登录 → cookie 清除 + 回登录表单；测试账号/会话已清理
+- 全量 **3278 passed / 0 failed**
+
 ## 2026-11-19 · 批次 66：收尾全清——语料证据段/Gower 矩阵导出/滑动续期/登出其他设备/parser 容错/文档口径
 
 - **tab⑥ 补义位词目语料证据段**（batch64 挂账）：按 verb 只读查 corpus_word_stats/schema_scores/schema_evidence——词频/相对频次/槽位数 metrics + 四图式重心得分表 + 证据搭配 expander；词目层口径警示收尾（不自动赋值图式标签）
