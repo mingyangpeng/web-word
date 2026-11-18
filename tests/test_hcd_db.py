@@ -58,6 +58,8 @@ def hcd_sandbox(monkeypatch):
             conn.close()
 
     monkeypatch.setattr(db, "MYSQL_DATABASE", TEST_DB)
+    # ensure 哨兵按沙箱重置：进程级 _TABLES_ENSURED 不清，第二个沙箱会缺表
+    monkeypatch.setattr(hcd_db, "_TABLES_ENSURED", False)
     yield
     # 还原全局再删库：避免池中归还路径引用已删的库（test_users_db 注释口径）
     conn = pymysql.connect(
@@ -158,8 +160,10 @@ class TestValidatePayload:
         assert "缺少特征 P1" in hcd_db._validate_payload(p)
 
     def test_bad_value(self):
-        assert hcd_db._validate_payload(_full_payload({"P4": 3})) is not None
+        assert "超出编码手册选项域" in hcd_db._validate_payload(_full_payload({"P4": 3}))
         assert hcd_db._validate_payload(_full_payload({"P1": True})) is not None
+        # 值域按特征收紧：P1 是二元特征，收 2（笼统 0-2 允许、语义外）必须拒
+        assert "超出编码手册选项域" in hcd_db._validate_payload(_full_payload({"P1": 2}))
         p = _full_payload()
         p["features"]["XX"] = 1
         assert "未知特征码" in hcd_db._validate_payload(p)
@@ -238,6 +242,33 @@ class TestHcdDbIntegration:
         assert hcd_db.count_coded_senses(coder_id=8) == 0
         assert hcd_db.get_coded_sense_ids(7) == [sid]
 
+    def test_update_metadata_rowcount_semantics(self, hcd_sandbox):
+        """UPDATE 无值变更 rowcount=0 不算「不在池」（users_db.set_role 同款坑）。
+
+        同一编码表重导：全部行应 matched=True（哪怕值完全没变）；
+        自然键不存在的行才 False。
+        """
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        args = ("walk", "1", "步行义", "原型成员", "待编码确认", None)
+        assert hcd_db.update_sense_metadata(*args) is True  # 首次：UPDATE 命中
+        assert hcd_db.update_sense_metadata(*args) is True  # 重导：值无变更 rowcount=0 → SELECT 兜底
+        assert hcd_db.update_sense_metadata("ghost", "9", "不存在义",
+                                            "原型成员", None, None) is False
+
+    def test_batch_derived_keys(self, hcd_sandbox):
+        """get_iaa_batch 与 list_iaa_batches 的派生键口径一致（n_sample 缺失
+        会在③报告段 KeyError 崩页——review P0-1 回归锚）。"""
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        batch_id = hcd_db.create_iaa_batch("派生键批次", 10, 1, 7, None)
+        single = hcd_db.get_iaa_batch(batch_id)
+        listed = {b["id"]: b for b in hcd_db.list_iaa_batches()}[batch_id]
+        assert single["n_sample"] == listed["n_sample"] > 0
+        assert single["sense_id_list"] == listed["sense_id_list"]
+        # batch_has_passed：SQL 直判与运行列表口径一致（未运行 → False）
+        assert hcd_db.batch_has_passed(batch_id) is False
+
     def test_import_batch_ledger(self, hcd_sandbox):
         hcd_db.ensure_hcd_tables()
         batch_id = hcd_db.record_import_batch(
@@ -290,6 +321,7 @@ class TestHcdDbIntegration:
         runs = hcd_db.list_iaa_runs(batch_id)
         assert len(runs) == 1 and runs[0]["passed"] == 1
         assert hcd_db.latest_passed_run(batch_id)["id"] == runs[0]["id"]
+        assert hcd_db.batch_has_passed(batch_id) is True
 
     def test_reliability_conflicts_and_rerun_history(self, hcd_sandbox):
         hcd_db.ensure_hcd_tables()
@@ -374,12 +406,15 @@ class TestFailOpen:
 
     def test_writes_fail_closed_to_false(self, monkeypatch):
         self._kill_db(monkeypatch)
+        # 重置 ensure 哨兵：集成测试可能已把它置 True（短路会让本断言拿到 True）
+        monkeypatch.setattr(hcd_db, "_TABLES_ENSURED", False)
         assert hcd_db.ensure_hcd_tables() is False
         assert hcd_db.update_sense_judgment(1, "保留", None) is False
         assert hcd_db.update_sense_metadata("walk", "1", "步行义",
                                             "原型成员", None, None) is False
         assert hcd_db.record_import_batch("f.xlsx", "screening", None, 0, 0, 0,
                                           None, None) is None
+        assert hcd_db.upsert_senses([_sense("walk", "1", "步行义")]) is None
         assert hcd_db.create_iaa_batch("b", 10, 1, 1, None) is None
         assert hcd_db.save_coding(1, 1, _full_payload()) is False
         assert hcd_db.auto_bind_second_coder(1, 1) is None

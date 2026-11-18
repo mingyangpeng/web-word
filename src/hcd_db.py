@@ -1,8 +1,11 @@
 """人机协同范畴化词典建模平台（hcd）数据层 —— d2 英语移动动词试点的存储与查询。
 
+表结构设计理由、导入口径与操作手册见 docs/dev/HCD_SCHEMA.md（表级设计的
+单一说明文档；本文档只写数据链与纪律要点）。
+
 数据链：data/d2/第二个部分…/语义特征标注编码表.xlsx + 第一个部分…/第二阶段义位甄别结果.xlsx
    → 平台「① 义位导入与甄别」页内 file_uploader 导入（src/hcd_import.py 解析，
-     本模块落库）
+     本模块落库；命令行形态 scripts/load_hcd_platform.py，两入口共用同一管道）
    → 「② 语义特征标注」工作台双人编码（hcd_feature_codings 按 coder 维度存）
    → 「③ 信度核验」抽样批次 + Krippendorff's α（复用 src/reliability.compute_alpha）
    → （后续批次）聚类/谱系树/MDS —— 本模块只存编码矩阵，聚类消费在步骤 4。
@@ -30,6 +33,7 @@ import logging
 import random
 from typing import Any, Dict, List, Optional
 
+from src.db_utils import _escape_like  # LIKE 通配符转义（单一实现点）
 from src.mysql_db import get_db_cursor
 
 logger = logging.getLogger(__name__)
@@ -302,12 +306,21 @@ HCD_TABLES_SQL = [
 ]
 
 
+# 进程级哨兵：同一进程内 DDL 只跑一轮（每次渲染 6 条 CREATE IF NOT EXISTS
+# 纯属浪费；module_plugins/user_context_db 的 _TABLES_ENSURED 同机制先例）
+_TABLES_ENSURED = False
+
+
 def ensure_hcd_tables() -> bool:
     """幂等自持建表（页面/导入首次使用前调用；失败返回 False 不抛——降级纪律）。"""
+    global _TABLES_ENSURED
+    if _TABLES_ENSURED:
+        return True
     try:
         with get_db_cursor() as cursor:
             for sql in HCD_TABLES_SQL:
                 cursor.execute(sql)
+        _TABLES_ENSURED = True
         return True
     except Exception as e:
         logger.error(f"ensure_hcd_tables failed: {e}")
@@ -370,7 +383,9 @@ def upsert_senses(senses: List[Dict[str, Any]],
     """
     counts = {"inserted": 0, "updated": 0, "unchanged": 0}
     try:
-        with get_db_cursor() as cursor:
+        # 单事务整批落库：半途失败整体回滚，不留部分导入（与 save_coding
+        # 同款 autocommit=False 配对；逐行 autocommit 会在中途异常时留半包）
+        with get_db_cursor(autocommit=False) as cursor:
             for s in senses:
                 cursor.execute(
                     """INSERT INTO hcd_senses
@@ -402,7 +417,7 @@ def upsert_senses(senses: List[Dict[str, Any]],
         return counts
     except Exception as e:
         logger.error(f"upsert_senses failed: {e}")
-        raise
+        return None  # fail-open：调用方按 None 报错，与 record_import_batch 同口径
 
 
 def get_pool_stats() -> Dict[str, int]:
@@ -442,8 +457,10 @@ def list_senses(status: Optional[str] = None, levin: Optional[str] = None,
         sql += " AND levin_class = %s"
         params.append(levin)
     if keyword:
-        sql += " AND (verb LIKE %s OR sense_label LIKE %s)"
-        params.extend([f"%{keyword}%", f"%{keyword}%"])
+        # LIKE 通配符转义（db_utils 单一实现 + SQL 侧 ESCAPE '!'，防通配符注入）
+        like_kw = f"%{_escape_like(keyword)}%"
+        sql += (" AND (verb LIKE %s ESCAPE '!' OR sense_label LIKE %s ESCAPE '!')")
+        params.extend([like_kw, like_kw])
     sql += " ORDER BY verb, sense_index, sense_label LIMIT %s"
     params.append(int(limit))
     try:
@@ -529,7 +546,12 @@ def update_sense_metadata(verb: str, sense_index: str, sense_label: str,
 
     编码表导入专用：义位不在池中时返回 False（编码表是保留清单的投影，
     缺行说明池未导入或键不一致，由调用方在报告里列出，不静默插入）。
+
+    rowcount 语义（users_db.set_role 同款坑）：MySQL 的 UPDATE 对「无值变更」
+    的行 rowcount=0 —— 不能据此判「不在池」，rowcount=0 时补一条按自然键的
+    存在性 SELECT 再定论。
     """
+    key = (verb, sense_index, sense_label)
     try:
         with get_db_cursor() as cursor:
             cursor.execute(
@@ -537,10 +559,16 @@ def update_sense_metadata(verb: str, sense_index: str, sense_label: str,
                    SET membership = %s, membership_note = %s,
                        dual_evidence_note = %s
                    WHERE verb = %s AND sense_index = %s AND sense_label = %s""",
-                (membership, membership_note, dual_evidence_note,
-                 verb, sense_index, sense_label),
+                (membership, membership_note, dual_evidence_note, *key),
             )
-            return int(cursor.rowcount) > 0
+            if int(cursor.rowcount) > 0:
+                return True
+            cursor.execute(
+                """SELECT COUNT(*) AS n FROM hcd_senses
+                   WHERE verb = %s AND sense_index = %s AND sense_label = %s""",
+                key,
+            )
+            return int(cursor.fetchone()["n"] or 0) > 0
     except Exception as e:
         logger.error(f"update_sense_metadata failed: {e}")
         return False
@@ -554,8 +582,18 @@ def _validate_payload(payload: Dict[str, Any]) -> Optional[str]:
     """编码 payload 校验（data 层防线，页面另有交互约束）。
 
     payload 形如 {"features": {P1: 1, ...}, "note": "..."}；features 必须恰好
-    覆盖 18 项、值域 0-2。返回错误说明或 None。
+    覆盖 18 项，取值须落在该特征的编码手册选项域内（如 P1 只收 0/1，
+    P4/P5/M2/C1 收 0/1/2 —— 比笼统 0-2 更严，杜绝语义外取值）。
+    返回错误说明或 None。
     """
+    allowed: Dict[str, tuple] = {}
+    for feat in HCD_FEATURES:
+        if feat["kind"] == "value":
+            opts = tuple(v for v, _d in feat["options"])
+            allowed[feat["code"]] = opts
+        else:
+            for code, _label in feat["subs"]:
+                allowed[code] = (0, 1)
     features = payload.get("features")
     if not isinstance(features, dict):
         return "缺少 features 字段"
@@ -563,8 +601,10 @@ def _validate_payload(payload: Dict[str, Any]) -> Optional[str]:
         if code not in features:
             return f"缺少特征 {code}"
         v = features[code]
-        if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 2:
+        if not isinstance(v, int) or isinstance(v, bool):
             return f"特征 {code} 取值非法: {v!r}"
+        if v not in allowed.get(code, (0, 1, 2)):
+            return f"特征 {code} 取值超出编码手册选项域: {v!r}"
     for code in features:
         if code not in HCD_CODES:
             return f"未知特征码 {code}"
@@ -801,6 +841,9 @@ def get_iaa_batch(batch_id: int) -> Optional[Dict[str, Any]]:
             row = cursor.fetchone()
             if row:
                 row["sense_id_list"] = _parse_batch_sense_ids(row)
+                # 与 list_iaa_batches 对齐的派生键（页面两处取数口径一致，
+                # 缺了会在③报告段 KeyError 崩页）
+                row["n_sample"] = len(row["sense_id_list"])
             return row
     except Exception as e:
         logger.error(f"get_iaa_batch failed: {e}")
@@ -820,6 +863,7 @@ def list_iaa_batches() -> List[Dict[str, Any]]:
             rows = list(cursor.fetchall())
         for r in rows:
             ids = _parse_batch_sense_ids(r)
+            r["sense_id_list"] = ids  # 与 get_iaa_batch 派生键口径一致
             r["n_sample"] = len(ids)
             r["primary_coded"] = count_coded_senses(r["coder_primary_id"], ids)
             if r["coder_second_id"]:
@@ -867,7 +911,15 @@ def auto_bind_second_coder(batch_id: int, primary_id: int) -> Optional[int]:
                    WHERE id = %s AND coder_second_id IS NULL""",
                 (second, int(batch_id)),
             )
-            return second
+            # 守护条件（AND coder_second_id IS NULL）输掉并发竞争时 rowcount=0
+            # —— 返回值必须以库里实际绑定的为准，不能拿候选值充数
+            if int(cursor.rowcount) > 0:
+                return second
+            cursor.execute(
+                "SELECT coder_second_id FROM hcd_iaa_batches WHERE id = %s",
+                (int(batch_id),),
+            )
+            return cursor.fetchone()["coder_second_id"]
     except Exception as e:
         logger.error(f"auto_bind_second_coder failed: {e}")
         return None
@@ -999,6 +1051,21 @@ def list_iaa_runs(batch_id: int, limit: int = 20) -> List[Dict[str, Any]]:
     except Exception as e:
         logger.error(f"list_iaa_runs failed: {e}")
         return []
+
+
+def batch_has_passed(batch_id: int) -> bool:
+    """批次是否存在达标运行（SQL 直判，不拉整份 JSON——批次列表标签用）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT id FROM hcd_iaa_runs
+                   WHERE batch_id = %s AND passed = 1 LIMIT 1""",
+                (int(batch_id),),
+            )
+            return cursor.fetchone() is not None
+    except Exception as e:
+        logger.debug(f"batch_has_passed failed: {e}")
+        return False
 
 
 def latest_passed_run(batch_id: int) -> Optional[Dict[str, Any]]:

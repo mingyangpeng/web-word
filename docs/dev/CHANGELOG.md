@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2026-11-18 · 批次 63-cont：hcd 平台 review 修复＋d2 数据实导＋数据设计文档
+
+- **review 修复**（自查×7 + 独立子代理二审 P0×2/P1×5/P2×7 全部落地）：**P0** ①get_iaa_batch 补 n_sample/sense_id_list 派生键（缺失则③信度 tab 一进即 KeyError 崩页）②编码表单 18 widget+备注+保存键全部带义位 id（原 key 跨义位残留——保存后跳下一义位再点保存会把上一条的编码写进新义位）；**P1** ③radio label 可见化（label_visibility=collapsed 连 help 气泡一起 display:none——编码手册判定标准/示例/易错点全被隐藏）④导出补 reviewer+ 闸门 ⑤upsert_senses 事务化+fail-open（半途异常整体回滚、失败返回 None 不再 raise 崩导入段）⑥update_sense_metadata rowcount=0 补存在性 SELECT（无值变更重导曾全表误报 missing）⑦value 特征 help 空 en 参数；**自查** uploader 后置清空移除 / data_editor key 绑过滤组合 / _validate_payload 值域按特征 options 收紧 / LIKE 接 db_utils._escape_like+ESCAPE '!' / badge html.escape / 区头 H3 统一；**P2** ensure 进程哨兵（测试 fixture 相应重置）/ auto_bind 竞态 rowcount 校验 / batch_has_passed SQL 直判（labels 循环不再全量拉 JSON）/ 批次名单按 effective_six_roles 口径 / 剔除强制原因类型 / PermissionError 统一 _gate 包装转 ⛔ 提示（template_engine 先例）
+- **d2 数据实导业务库**：scripts/load_hcd_platform.py（load_category_study 先例，--dry-run/--if-empty，逻辑全走已测模块）——801 义位（保留 290/剔除 511）+ 编码表元数据 290 行（原型 281/边界 9）+ 台账 2 行；业务表 63→69（+1 视图=70，status.sh ≥61 区间口径兼容）；抽样 50 条 seed 可复现实证、LIKE 转义实证（'%' 字面 0 命中）
+- **docs/dev/HCD_SCHEMA.md**：6 表列级设计+理由（自然键三列对齐锚、upsert 不覆盖人工判定、长表+coder 维度、整包 JSON 快照、NULL 口径、VARCHAR vs ENUM 选型、与 cs_*/oald_senses 分表论证）+ 导入语义 + loader/页面双入口说明；hcd_db.py docstring 挂指引
+- 全量 **3249 passed / 0 failed**（+2：hcd 数据层 review 回归锚 2）
+
 ## 2026-11-18 · 批次 63：人机协同范畴化词典建模平台——d2 英语移动动词试点前三步（导入甄别 / 特征标注 / 信度核验）
 
 - **新页面「🤝 人机协同建模」**（key=hcd，🏷️ 语义建模区第 4 位，NEW_ROLES 登录可见；页内分级权限：导入 sys_admin/dict_admin、甄别 editor+、编码 annotator+、批次/信度/导出 reviewer+）——7 tab 对应开发需求七步，前三步完整实现，步骤 4-7 建设中占位

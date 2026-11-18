@@ -22,6 +22,7 @@ import hashlib
 import io
 import logging
 from datetime import date
+from html import escape
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -30,7 +31,7 @@ import streamlit as st
 
 from src import hcd_db, ui_kit
 from src.db_utils import current_user as _current_user
-from src.design_system import HEADER_H1, get_badge_html
+from src.design_system import HEADER_H1, HEADER_H3, get_badge_html
 from src.guards import require_role_interactive
 from src.hcd_import import (detect_kind, parse_coding_workbook,
                             parse_screening_workbook)
@@ -59,6 +60,20 @@ def _user_name_map() -> Dict[int, str]:
         return {int(u["id"]): u["username"] for u in list_users()}
     except Exception:
         return {}
+
+
+def _gate(allowed: set, action: str) -> Optional[Dict[str, Any]]:
+    """交互面角色闸门（页面统一包装）：通过返回会话用户，拒绝渲染 ⛔ 错误。
+
+    require_role_interactive 抛 PermissionError 时按 template_engine 先例
+    转 st.error 而非让异常冒到页面顶层。
+    """
+    try:
+        return require_role_interactive(_current_user(), allowed=allowed,
+                                        action=action)
+    except PermissionError as e:
+        st.error(f"⛔ {e}")
+        return None
 
 
 def render_hcd_platform_page() -> None:
@@ -143,7 +158,8 @@ def _render_header() -> None:
 
 def _render_placeholder(title: str, desc: str) -> None:
     """步骤 4-7 建设中占位（后续批次再接 i18n——渐进式口径）。"""
-    st.markdown(f"### 🚧 {title}")
+    st.markdown(f"<h3 style='{HEADER_H3}'>🚧 {title}</h3>",
+                unsafe_allow_html=True)
     st.info(_t("该步骤属于后续批次（本次先完成前三步）。", "Planned for a later batch."))
     st.caption(desc)
 
@@ -221,9 +237,13 @@ def _render_screening_import(upfile: Any) -> None:
                      use_container_width=True, hide_index=True)
     if st.button(_t("确认导入义位池", "Confirm import"), key="hcd_btn_import_screening",
                  type="primary"):
-        me = require_role_interactive(_current_user(), allowed=_ADMIN_ROLES,
-                                      action="导入义位池")
+        if _gate(_ADMIN_ROLES, "导入义位池") is None:
+            return
+        me = _current_user()
         counts = hcd_db.upsert_senses(plan["senses"])
+        if counts is None:
+            st.error(_t("导入失败（数据库异常），未写入任何行。", "Import failed (DB error)."))
+            return
         batch_id = hcd_db.record_import_batch(
             upfile.name, kind or "screening", hashlib.sha256(data).hexdigest(),
             rows_total=len(plan["senses"]) + len(plan["rejected_rows"]),
@@ -234,7 +254,9 @@ def _render_screening_import(upfile: Any) -> None:
             "导入批次 #{bid}",
             "Imported: {ins} new, {upd} metadata-updated (judgments untouched). Batch #{bid}",
         ).format(ins=counts["inserted"], upd=counts["updated"], bid=batch_id))
-        st.session_state["hcd_up_screening"] = None
+        # 不清空 uploader：widget 实例化后再改 session_state 会抛
+        # StreamlitAPIException；文件留在上传器无害（upsert 幂等，重复确认
+        # 只是 rowcount=0 的台账行）
         st.rerun()
 
 
@@ -254,8 +276,9 @@ def _render_coding_import(upfile: Any) -> None:
         st.warning(w)
     if st.button(_t("确认导入原型/边界与备注", "Confirm membership & notes import"),
                  key="hcd_btn_import_coding", type="primary"):
-        me = require_role_interactive(_current_user(), allowed=_ADMIN_ROLES,
-                                      action="导入编码表元数据")
+        if _gate(_ADMIN_ROLES, "导入编码表元数据") is None:
+            return
+        me = _current_user()
         matched, missing = 0, []
         for row in plan["rows"]:
             if hcd_db.update_sense_metadata(
@@ -280,15 +303,18 @@ def _render_coding_import(upfile: Any) -> None:
                 "Senses not in the pool (import the screening xlsx first):"))
             st.dataframe(pd.DataFrame(missing), use_container_width=True,
                          hide_index=True)
-        st.session_state["hcd_up_coding"] = None
+        # 不清空 uploader（同上：widget 态后置赋值会抛异常；upsert 幂等）
         st.rerun()
 
 
 def _render_screening_workbench(roles: set) -> None:
     """逐条义位甄别判定（过滤 + data_editor 批量保存）。"""
-    st.markdown(f"**{_t('甄别工作台', 'Screening workbench')}** —— "
-                + _t("保留 [+运动][+路径] 实体自主物理自移义位；标记剔除致使移动义、"
-                     "抽象义、隐喻义。", "Retain self-motion senses; reject causative/abstract/metaphoric."))
+    st.markdown(
+        f"<h3 style='{HEADER_H3}'>{_t('🔎 甄别工作台', '🔎 Screening Workbench')}</h3>",
+        unsafe_allow_html=True)
+    st.caption(_t("保留 [+运动][+路径] 实体自主物理自移义位；标记剔除致使移动义、"
+                  "抽象义、隐喻义。",
+                  "Retain self-motion senses; reject causative/abstract/metaphoric."))
     can_edit = bool(_EDITOR_PLUS & roles)
 
     f1, f2, f3 = st.columns([1, 1.4, 1.4])
@@ -343,25 +369,38 @@ def _render_screening_workbench(roles: set) -> None:
         st.caption(_t("甄别判定修改需 editor 及以上权限（当前只读）。"))
         return
 
+    # 编辑记忆按（行位,列）存储，换过滤条件行集变化会把旧编辑套到别的行
+    # —— key 绑定过滤器组合，换过滤即换编辑器（旧编辑态随旧 key 丢弃）
+    editor_key = (f"hcd_scr_editor_{sel_status}_{sel_levin}_"
+                  f"{kw or ''}_{'edit' if can_edit else 'ro'}")
     edited = st.data_editor(
         df, use_container_width=True, hide_index=True, num_rows="fixed",
-        column_config=colcfg, key="hcd_screening_editor")
+        column_config=colcfg, key=editor_key)
     changed: List[Tuple[int, str, Optional[str]]] = []
+    reject_missing_reason = 0
     for _, row in edited.iterrows():
         orig = next(r for r in rows if r["id"] == int(row["id"]))
         new_status = row["状态"]
         new_reason = row["剔除原因"] or None
+        # 需求口径：标记剔除须写剔除原因类型（保留行原因恒空）
+        if new_status == "剔除" and not new_reason:
+            reject_missing_reason += 1
         if new_status != orig["status"] or new_reason != (orig["reject_reason"] or None):
             changed.append((int(row["id"]), new_status, new_reason))
+    if reject_missing_reason:
+        st.warning(_t(
+            "{n} 条改为「剔除」但未选剔除原因类型——补选后才能保存。",
+            "{n} row(s) set to rejected without a reason — pick one to save.",
+        ).format(n=reject_missing_reason))
     st.caption(_t(
         "修改「状态 / 剔除原因」列后点保存；{n} 处待保存。",
         "Edit Status / Reason columns then save; {n} pending change(s).",
     ).format(n=len(changed)))
     if st.button(_t("保存判定修改", "Save judgment changes"),
                  key="hcd_btn_save_judgment",
-                 disabled=not changed):
-        require_role_interactive(_current_user(), allowed=_EDITOR_PLUS,
-                                 action="甄别判定修改")
+                 disabled=not changed or reject_missing_reason > 0):
+        if _gate(_EDITOR_PLUS, "甄别判定修改") is None:
+            return
         ok = sum(1 for sid, status, reason in changed
                  if hcd_db.update_sense_judgment(sid, status, reason))
         ui_kit.flash(_t("判定保存完成：{n} 条更新。", "Saved {n} judgment(s).").format(n=ok))
@@ -452,11 +491,12 @@ def _render_sense_card(sense: Dict[str, Any]) -> None:
     badge = ""
     if sense.get("membership"):
         color = _MEMBER_BADGE_COLORS.get(sense["membership"], "#4a5568")
-        badge = "　" + get_badge_html(sense["membership"], color)
-    st.markdown(
-        f"### {sense['verb']}（义项{sense['sense_index']}）{sense['sense_label']}"
-        f"{badge}"
-    )
+        # get_badge_html 契约：text 须已 HTML 转义（membership 来自 DB）
+        badge = "　" + get_badge_html(escape(str(sense["membership"])), color)
+    title = escape(f"{sense['verb']}（义项{sense['sense_index']}）"
+                   f"{sense['sense_label']}")
+    st.markdown(f"<h3 style='{HEADER_H3}'>{title}{badge}</h3>",
+                unsafe_allow_html=True)
     st.caption(f"{_t('Levin 类别', 'Levin class')}：{sense['levin_class'] or '—'}")
     if sense.get("definition"):
         st.markdown(f"**{_t('OALD10 释义', 'OALD10 definition')}**：{sense['definition']}")
@@ -476,37 +516,40 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
     missing: List[str] = []
 
     st.markdown("---")
+    sid = int(sense["id"])
     for feat in hcd_db.HCD_FEATURES:
         code = feat["code"]
-        group = feat["group"]
-        help_text = _t(
-            f"判定标准：{feat['standard']}\n\n典型示例：{feat['examples']}\n\n"
-            f"易错点：{feat['pitfall']}", "")
-        st.markdown(f"**{feat['label']}**"
-                    + (_t("　⚠️ 仅核验，不进聚类矩阵", "　(verification only)")
-                       if code == "A" else ""))
+        # 手册长文案（判定标准/示例/易错点）走 help 气泡：不给显式 en 参数
+        # ——空串在 en 态原样返回（i18n.t 的 en is not None 分支），按渐进式
+        # 回落中文
+        help_text = (f"判定标准：{feat['standard']}\n\n典型示例：{feat['examples']}"
+                     f"\n\n易错点：{feat['pitfall']}")
+        only_verify = (_t("（仅核验，不进聚类矩阵）", "(verification only)")
+                       if code == "A" and feat["kind"] == "value" else "")
         if feat["kind"] == "value":
             opt_vals = [v for v, _d in feat["options"]]
             opt_desc = {v: d for v, d in feat["options"]}
             idx = opt_vals.index(cur_feats[code]) if code in cur_feats else None
             pick = st.radio(
-                group, opt_vals, format_func=lambda v: opt_desc[v], index=idx,
-                horizontal=True, help=help_text,
-                label_visibility="collapsed", key=f"hcd_f_{code}")
+                f"{feat['label']}{only_verify}", opt_vals,
+                format_func=lambda v: opt_desc[v], index=idx,
+                horizontal=True, help=help_text, key=f"hcd_f_{code}_{sid}")
             if pick is None:
                 missing.append(code)
             else:
                 values[code] = int(pick)
-        else:  # dummy 组
+        else:  # dummy 组：组名 + 手册 caption（checkbox 各自带子标签）
+            st.markdown(f"**{feat['label']}{only_verify}**")
             cols = st.columns(len(feat["subs"]))
             for col, (sub, sub_label) in zip(cols, feat["subs"]):
                 with col:
                     checked = st.checkbox(
                         sub_label,
                         value=bool(cur_feats.get(sub, 0)),
-                        key=f"hcd_f_{sub}")
+                        key=f"hcd_f_{sub}_{sid}")
                     values[sub] = 1 if checked else 0
-            st.caption(_t(f"可多选；{feat['standard']}", ""))
+            st.caption(_t(f"可多选。判定标准：{feat['standard']}｜"
+                          f"易错点：{feat['pitfall']}"))
         st.markdown("")
 
     if missing:
@@ -518,7 +561,7 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
     note_default = current.get("note") or ""
     note = st.text_input(
         _t("双证据备注（OALD 与语料分歧写此）", "Dual-evidence note"),
-        value=note_default, key="hcd_ann_note")
+        value=note_default, key=f"hcd_ann_note_{sid}")
 
     for group_name, codes in (("M1 主体", ["M1a", "M1b", "M1c", "M1d"]),
                               ("M3 介质", ["M3a", "M3b", "M3c", "M3d"])):
@@ -530,10 +573,10 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
             missing.append(group_name)
 
     if st.button(_t("保存编码（覆盖更新 + 版本留痕）", "Save coding"),
-                 key="hcd_btn_save_coding", type="primary",
+                 key=f"hcd_btn_save_coding_{sid}", type="primary",
                  disabled=bool(missing)):
-        require_role_interactive(_current_user(), allowed=_CODER_PLUS,
-                                 action="特征编码保存")
+        if _gate(_CODER_PLUS, "特征编码保存") is None:
+            return
         payload = {"features": values, "note": note or None}
         if hcd_db.save_coding(int(sense["id"]), int(me["id"]), payload,
                               editor_id=int(me["id"])):
@@ -595,7 +638,7 @@ def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
                   f"主标 {names.get(int(b['coder_primary_id']), b['coder_primary_id'])}"
                   + (f" · 副标 {names.get(int(b['coder_second_id']), b['coder_second_id'])}"
                      if b["coder_second_id"] else "")
-                  + (" · " + _t("已达标", "passed") if hcd_db.latest_passed_run(b["id"]) else "")
+                  + (" · " + _t("已达标", "passed") if hcd_db.batch_has_passed(b["id"]) else "")
                   + "）")
         for b in batches
     }
@@ -630,10 +673,12 @@ def _render_batch_creator(me: Dict[str, Any]) -> None:
             seed = st.number_input(_t("随机种子", "Random seed"), min_value=1,
                                    max_value=999999, value=2026,
                                    key="hcd_bat_seed")
+            # 有效六角色口径（users_roles 叠加授权 + legacy admin 折算都不漏），
+            # 与页内 _CODER_PLUS 同源——只按 legacy role 过滤会漏叠加授权账号
+            _allowed = _CODER_PLUS
             users = [u for u in list_users()
                      if u.get("active")
-                     and u.get("role") in ("annotator", "editor", "reviewer",
-                                           "dict_admin", "sys_admin")]
+                     and (effective_six_roles(u) & _allowed)]
             if not users:
                 st.error(_t("用户表不可用或无标注角色账号。", "No annotator accounts."))
                 return
@@ -654,9 +699,9 @@ def _render_batch_creator(me: Dict[str, Any]) -> None:
 
         if st.button(_t("创建批次并抽样", "Create batch & sample"),
                      key="hcd_btn_create_batch", type="primary"):
-            actor = require_role_interactive(_current_user(),
-                                             allowed=_REVIEWER_PLUS,
-                                             action="创建抽样批次")
+            actor = _gate(_REVIEWER_PLUS, "创建抽样批次")
+            if actor is None:
+                return
             batch_id = hcd_db.create_iaa_batch(
                 name, int(size), int(seed), int(primary["id"]),
                 int(second["id"]) if second else None,
@@ -745,7 +790,9 @@ def _render_alpha_report(run: Dict[str, Any], batch: Dict[str, Any]) -> None:
         _per_feature_chart(per_feature)
 
     conflicts = run.get("conflicts") or []
-    st.markdown(f"**{_t('冲突条目清单', 'Conflict list')}（{len(conflicts)}）**")
+    st.markdown(
+        f"<h3 style='{HEADER_H3}'>⚔️ {_t('冲突条目清单', 'Conflict List')}"
+        f"（{len(conflicts)}）</h3>", unsafe_allow_html=True)
     if conflicts:
         st.dataframe(pd.DataFrame([{
             _t("词目", "verb"): c.get("verb"),
@@ -798,7 +845,11 @@ _EXPORT_COLUMNS = (
 
 def _render_matrix_export(batch: Dict[str, Any], latest_run: Dict[str, Any]) -> None:
     """导出最终英语语义特征矩阵（达标闸门：最新运行 passed 才开放）。"""
-    st.markdown(f"**{_t('导出最终语义特征矩阵', 'Export final feature matrix')}**")
+    st.markdown(
+        f"<h3 style='{HEADER_H3}'>📤 {_t('导出最终语义特征矩阵', 'Export Final Feature Matrix')}</h3>",
+        unsafe_allow_html=True)
+    if _gate(_REVIEWER_PLUS, "导出最终特征矩阵") is None:
+        return
     passed = bool(latest_run.get("passed"))
     primary_id = int(batch["coder_primary_id"])
     primary_name = _user_name_map().get(primary_id, str(primary_id))
