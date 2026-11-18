@@ -18,6 +18,20 @@ from src import hcd_cluster, hcd_db  # noqa: E402
 
 TEST_DB = "web_word_hcd_test"
 
+
+def _prepare_matrix(cluster_sandbox, n=8):
+    """种编码 + 建矩阵 + 聚类三件套（TestClusterCompute/Bundle 共用）。"""
+    hcd_db.ensure_hcd_tables()
+    _seed_coding(cluster_sandbox, n=n)
+    matrix = hcd_cluster.load_hcd_matrix(7)
+    assert matrix["ok"] is True
+    dendro = hcd_cluster.build_hcd_dendrogram(matrix, k=3)
+    assert dendro and dendro.get("linkage")
+    recut = hcd_cluster.recut_clusters(dendro, 3)
+    assert recut and recut.get("n_clusters") == 2
+    ranking = hcd_cluster.compute_hcd_typicality(dendro, recut)
+    return matrix, dendro, recut, ranking
+
 try:
     import scipy  # noqa: F401
     HAS_SCIPY = True
@@ -132,18 +146,7 @@ class TestClusterCompute:
     """dendro/recut/ranking 形状契约 + 全链落库/复核/锁定。"""
 
     def _prepare(self, cluster_sandbox, n=8):
-        hcd_db.ensure_hcd_tables()
-        _seed_coding(cluster_sandbox, n=n)
-        matrix = hcd_cluster.load_hcd_matrix(7)
-        assert matrix["ok"] is True
-        dendro = hcd_cluster.build_hcd_dendrogram(matrix, k=3)
-        assert dendro and dendro.get("linkage")
-        recut = hcd_cluster.recut_clusters(dendro, 3)
-        assert recut and recut.get("n_clusters") == 2
-        # 合成编码只有 0/1 两个变体 → 真实分组 2 个；scipy maxclust 语义：
-        # 同高合并平局处给实际簇数（少于请求的 k），不做人为拆分
-        ranking = hcd_cluster.compute_hcd_typicality(dendro, recut)
-        return matrix, dendro, recut, ranking
+        return _prepare_matrix(cluster_sandbox, n=n)
 
     def test_dendro_contract(self, cluster_sandbox):
         matrix, dendro, recut, ranking = self._prepare(cluster_sandbox)
@@ -220,6 +223,25 @@ class TestClusterCompute:
             int(first["cluster_id"]), False) is True
         assert hcd_cluster.count_locked_clusters(run_id) == 0
 
+    def test_delete_run_cascades(self, cluster_sandbox):
+        """删除运行：簇与成员级联清除；其他运行不受影响。"""
+        matrix, dendro, recut, ranking = self._prepare(cluster_sandbox)
+        run1 = hcd_cluster.save_hcd_cluster_run(dendro, recut, ranking)
+        run2 = hcd_cluster.save_hcd_cluster_run(dendro, recut, ranking)
+        assert hcd_cluster.delete_hcd_cluster_run(run1) is True
+        assert hcd_cluster.get_hcd_cluster_run(run1) is None
+        remain = {r["id"] for r in hcd_cluster.list_hcd_cluster_runs()}
+        assert run1 not in remain and run2 in remain
+        # 级联：被删运行的成员行不存在
+        with db.get_db_cursor() as cur:
+            cur.execute(
+                """SELECT COUNT(*) AS n FROM hcd_cluster_members m
+                   JOIN hcd_clusters c ON m.cluster_id = c.id
+                   WHERE c.run_id = %s""", (run1,))
+            assert cur.fetchone()["n"] == 0
+        # 重复删除 → False
+        assert hcd_cluster.delete_hcd_cluster_run(run1) is False
+
     def test_merge_and_split(self, cluster_sandbox):
         matrix, dendro, recut, ranking = self._prepare(cluster_sandbox)
         run_id = hcd_cluster.save_hcd_cluster_run(dendro, recut, ranking)
@@ -269,3 +291,43 @@ class TestFailOpen:
         assert hcd_cluster.reassign_hcd_member(1, 1, 2) is False
         assert hcd_cluster.split_hcd_member(1, 1) is None
         assert hcd_cluster.refresh_hcd_cluster_sizes(1) is False
+
+
+class TestReplicationBundle:
+    """复现材料 bundle（page 层缓存函数）的数据实质——沙箱全链种子后校验。"""
+
+    def test_bundle_covers_seven_items(self, cluster_sandbox):
+        hcd_db.ensure_hcd_tables()
+        from src.template_revision_db import ensure_template_revision_tables
+        ensure_template_revision_tables()
+        matrix, dendro, recut, ranking = _prepare_matrix(cluster_sandbox)
+        run_id = hcd_cluster.save_hcd_cluster_run(dendro, recut, ranking,
+                                                  created_by=1, coder_id=7)
+        # 锁定一簇 → ⑥ 模板件有内容
+        run = hcd_cluster.get_hcd_cluster_run(run_id)
+        first = run["clusters"][0]
+        hcd_cluster.set_hcd_cluster_locked(int(first["cluster_id"]), True,
+                                           locked_by=1)
+        # 信度批次（③ 报告 + ③b 抽样清单）——需有运行记录才有报告件
+        batch_id = hcd_db.create_iaa_batch("复现批次", 10, 2026, 7, None)
+        batch = hcd_db.get_iaa_batch(batch_id)
+        for sid in batch["sense_id_list"]:
+            hcd_db.save_coding(sid, 9, _coding_payload(1))
+        assert hcd_db.compute_batch_reliability(batch_id)["ok"] is True
+        from src import hcd_platform_page
+
+        bundle = hcd_platform_page._replication_bundle_rows(7, 1)
+        expected = ["hcd_screening_list.xlsx", "hcd_full_coding.xlsx",
+                    "hcd_reliability_report.xlsx", "hcd_iaa_samples.xlsx",
+                    "hcd_cluster_runs.xlsx", "hcd_cluster_members.xlsx",
+                    "hcd_templates.xlsx"]
+        for fname in expected:
+            assert fname in bundle, f"复现材料缺件: {fname}"
+        # 抽样清单含批次 seed 与义位
+        sample_rows = bundle["hcd_iaa_samples.xlsx"]["rows"]
+        assert sample_rows and all("seed" in r for r in sample_rows)
+        # ⑥ 模板行只来自锁定簇
+        for r in bundle["hcd_templates.xlsx"]["rows"]:
+            assert r["簇"] == first["cluster_no"]
+        # ① 甄别清单覆盖全池（保留+剔除）
+        assert len(bundle["hcd_screening_list.xlsx"]["rows"]) == 8

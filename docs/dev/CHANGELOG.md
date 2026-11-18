@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2026-11-19 · 批次 67：hcd 平台剩余开发收官——整套 zip 打包/基线对照/运行删除/信息卡/导出缓存
+
+- **tab⑦ 重构＋一键整套 zip**（需求步骤 7「整套试点产物，保存备份」本义）：行集构建抽成 cache 函数 `_replication_bundle_rows`（一次取数，zip/单件共用）→ `hcd_replication_package.zip`（六件 xlsx + MANIFEST.txt 文件清单/行数/口径说明——zipfile ZIP_DEFLATED，仿 export_center 打包范式）；**③b 抽样清单**新件（批次 seed + 抽中义位清单——复现需要知道抽了哪些）
+- **tab⑤ 基线对照视图**（需求步骤 5「修订版本留痕，和基线输出对照」）：引擎草稿 vs 人工定稿双栏并排（有修订时出现）
+- **tab④ 运行管理增强**：删除运行（reviewer+ + checkbox 二次确认，簇与成员 FK 级联）——`hcd_cluster.delete_hcd_cluster_run`
+- **tab③ 导出优化**：矩阵行 cache_data 缓存（编码计数变才重查——导出面板每轮重渲染不再重付 290 行查询）
+- **tab① 甄别工作台完整信息卡**：选中义位看全字段（释义/例句不截断 + 状态徽章）——编辑器列宽不再遮判定依据
+- **决策记录**：第一阶段粗筛表（词目级 45 淘汰清单）不做平台导入——词目级上游背景，义位池（801）已涵盖其结果；静态资料随 d2 归档
+- 测试：test_hcd_cluster +2（删除运行级联/复现 bundle 七件覆盖——bundle 测试走真实信度运行与锁定簇全链）；全量 **N passed / 0 failed**
+
 ## 2026-11-19 · 批次 66-cont②：hotfix「知识图谱不显示词」真根因——batch61 双语替换把 VIEW_DETAIL 译文写破（浏览器端到端实证）
 
 - **真根因（浏览器实测抓出，prune 修复只是其一）**：生成的图谱内联脚本（942KB）存在 JS 语法错误——graph_export.py 翻译键 `"VIEW_DETAIL": ">查看详情</button>'"` 把模板尾巴 `</button>'` 整段包进译文，而模板 1219 行又自带 `>__T_VIEW_DETAIL__</button>` 尾巴 → 替换后字符串破裂（`'</button>'</button>'`）→ **整段脚本解析失败不执行** → vis 网络不创建 → 画布空白。batch61 双语化上线即坏，prune 跨家族互删是叠加的第二问题

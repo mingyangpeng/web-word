@@ -49,7 +49,8 @@ __all__ = [
     "build_hcd_graph", "save_hcd_cluster_run", "list_hcd_cluster_runs",
     "latest_hcd_cluster_run", "get_hcd_cluster_run", "set_hcd_cluster_locked",
     "count_locked_clusters", "reassign_hcd_member", "split_hcd_member",
-    "refresh_hcd_cluster_sizes", "recut_clusters", "gower_matrix",
+    "refresh_hcd_cluster_sizes", "delete_hcd_cluster_run",
+    "recut_clusters", "gower_matrix",
 ]
 
 ALGORITHM = "Gower+average"
@@ -512,6 +513,18 @@ def split_hcd_member(sense_id: int, run_id: int) -> Optional[int]:
     except Exception as e:
         logger.error(f"split_hcd_member failed: {e}")
         return None
+
+
+def delete_hcd_cluster_run(run_id: int) -> bool:
+    """删除一次聚类运行（clusters/members 随 FK CASCADE；reviewer+ 页面闸前置）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute("DELETE FROM hcd_cluster_runs WHERE id = %s",
+                           (int(run_id),))
+            return int(cursor.rowcount) > 0
+    except Exception as e:
+        logger.error(f"delete_hcd_cluster_run failed: {e}")
+        return False
 
 
 def refresh_hcd_cluster_sizes(run_id: int) -> bool:
