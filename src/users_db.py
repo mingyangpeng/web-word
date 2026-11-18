@@ -617,7 +617,6 @@ def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
         "username": row["username"],
         "display_name": row["display_name"],
         "role": row["role"],
-        "active": True,
         "roles": list_roles(user_id),
     }
 

@@ -59,12 +59,12 @@ GRAPH_EDGES_LIMIT = 100
 
 try:  # cophenetic 共表相关系数（scipy 可选，与 cluster_analysis 同降级口径）
     from scipy.cluster.hierarchy import cophenet as _scipy_cophenet
-    from scipy.spatial.distance import pdist as _scipy_pdist
+    from scipy.spatial.distance import squareform as _scipy_squareform
 
     HAS_SCIPY = True
 except ImportError:  # pragma: no cover —— 环境差异分支
     _scipy_cophenet = None
-    _scipy_pdist = None
+    _scipy_squareform = None
     HAS_SCIPY = False
 
 # ============================================
@@ -155,13 +155,15 @@ def build_hcd_dendrogram(matrix: Dict[str, Any], k: int = DEFAULT_K,
     if HAS_SCIPY:
         try:
             import numpy as np
-            from scipy.cluster.hierarchy import linkage as _scipy_linkage
 
-            pair_dists = _scipy_pdist(np.asarray(dist, dtype=float))
-            _coph, coph_dists = _scipy_cophenet(
-                _scipy_linkage(pair_dists, method="average"))
-            if len(coph_dists) and np.std(pair_dists) > 0:
-                cophenetic = float(np.corrcoef(pair_dists, coph_dists)[0][1])
+            # 口径：cophenet(Z, cond) 双参返回 (系数, 共表距离向量)；
+            # 对比基准是原 Gower 紧凑向量（squareform(方阵)）——
+            # 上一版用 pdist(方阵) 是「方阵行间欧氏距离」，口径全错
+            cond = _scipy_squareform(np.asarray(dist, dtype=float))
+            _coph_c, coph_dists = _scipy_cophenet(
+                np.asarray(z, dtype=float), cond)
+            if len(coph_dists) and np.std(cond) > 0:
+                cophenetic = float(np.corrcoef(cond, coph_dists)[0][1])
         except Exception as e:  # noqa: BLE001 —— 共表系数失败不阻断主链
             logger.debug(f"cophenetic 计算失败（忽略）: {e}")
     return {
@@ -432,11 +434,23 @@ def count_locked_clusters(run_id: int) -> int:
         return 0
 
 
+def _locked_ids_in_run(cursor, run_id: int) -> set:
+    """运行内已锁定簇 id 集（G3 冻结守卫共用）。"""
+    cursor.execute(
+        "SELECT id FROM hcd_clusters WHERE run_id = %s AND locked = 1",
+        (int(run_id),))
+    return {int(r["id"]) for r in cursor.fetchall()}
+
+
 def reassign_hcd_member(sense_id: int, run_id: int,
                         target_cluster_no: int) -> bool:
-    """G3 merge：把成员移入同运行另一簇（幂等；成员已在目标簇则 False）。"""
+    """G3 merge：把成员移入同运行另一簇（幂等；成员已在目标簇则 False）。
+
+    P1-2 守卫：源簇或目标簇任一为**已锁定** → False（G3 冻结语义不可穿透）。
+    """
     try:
         with get_db_cursor(autocommit=False) as cursor:
+            locked = _locked_ids_in_run(cursor, run_id)
             cursor.execute(
                 """SELECT id, cluster_no FROM hcd_clusters WHERE run_id = %s
                    ORDER BY cluster_no""",
@@ -454,8 +468,10 @@ def reassign_hcd_member(sense_id: int, run_id: int,
                 (int(sense_id), int(run_id)),
             )
             row = cursor.fetchone()
-            if not row or int(row["cluster_id"]) == target_id:
-                return False
+            if (not row or int(row["cluster_id"]) == target_id
+                    or int(row["cluster_id"]) in locked
+                    or target_id in locked):
+                return False  # 锁定簇成员不可并出/并入（G3 冻结）
             cursor.execute("DELETE FROM hcd_cluster_members WHERE id = %s",
                            (int(row["id"]),))
             cursor.execute(
@@ -470,9 +486,13 @@ def reassign_hcd_member(sense_id: int, run_id: int,
 
 
 def split_hcd_member(sense_id: int, run_id: int) -> Optional[int]:
-    """G3 split：把成员拆出为单例簇（返回新簇号；失败 None）。"""
+    """G3 split：把成员拆出为单例簇（返回新簇号；失败 None）。
+
+    P1-2 守卫：成员所在簇已锁定 → None（G3 冻结不可穿透）。
+    """
     try:
         with get_db_cursor(autocommit=False) as cursor:
+            locked = _locked_ids_in_run(cursor, run_id)
             cursor.execute(
                 """SELECT id FROM hcd_clusters WHERE run_id = %s
                    ORDER BY cluster_no DESC LIMIT 1""",
@@ -495,12 +515,14 @@ def split_hcd_member(sense_id: int, run_id: int) -> Optional[int]:
             cursor.execute("SELECT LAST_INSERT_ID() AS id")
             new_cluster_id = int(cursor.fetchone()["id"])
             cursor.execute(
-                """SELECT m.id FROM hcd_cluster_members m
+                """SELECT m.id, m.cluster_id FROM hcd_cluster_members m
                    JOIN hcd_clusters c ON m.cluster_id = c.id
                    WHERE m.sense_id = %s AND c.run_id = %s""",
                 (int(sense_id), int(run_id)),
             )
             old = cursor.fetchone()
+            if old and int(old["cluster_id"]) in locked:
+                return None  # 锁定簇成员不可拆出
             if old:
                 cursor.execute("DELETE FROM hcd_cluster_members WHERE id = %s",
                                (int(old["id"]),))

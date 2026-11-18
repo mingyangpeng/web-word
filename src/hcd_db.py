@@ -633,6 +633,10 @@ def clear_demo_data() -> Dict[str, int]:
             cursor.execute(
                 "DELETE FROM hcd_feature_codings WHERE coder_id IN (-1, -2)")
             counts["codings"] = int(cursor.rowcount or 0)
+            # P2-1：版本快照同条件清除（否则「一键归零」留残留、重复 seed 累积）
+            cursor.execute(
+                "DELETE FROM hcd_coding_versions WHERE coder_id IN (-1, -2)")
+            counts["versions"] = int(cursor.rowcount or 0)
             cursor.execute(
                 "DELETE FROM hcd_iaa_batches WHERE coder_primary_id = -1")
             counts["batches"] = int(cursor.rowcount or 0)

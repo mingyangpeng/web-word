@@ -59,6 +59,8 @@ _ADMIN_ROLES = {"sys_admin", "dict_admin"}
 _EDITOR_PLUS = {"sys_admin", "dict_admin", "reviewer", "editor"}
 _CODER_PLUS = set(NEW_ROLES) - {"viewer"}
 _REVIEWER_PLUS = {"sys_admin", "dict_admin", "reviewer"}
+# 模板修订角色（与 template_revision_db.CAN_REVISE_ROLES 同源对齐——P1-6）
+_REVISE_ROLES = {"editor", "reviewer", "dict_admin"}
 
 _MEMBER_BADGE_COLORS = {"原型成员": "#2f855a", "边界成员": "#c05621"}
 
@@ -662,10 +664,18 @@ def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
                     if actor is None:
                         return
                     seeded = hcd_db.seed_demo_codings()
-                    batch_id = hcd_db.create_iaa_batch(
-                        "演示批次（预编码）", 50, 2026,
-                        hcd_db.DEMO_CODER_ID, hcd_db.DEMO_CODER_ID2,
-                        created_by=int(actor["id"]))
+                    # P1-5 幂等：演示批次已存在则复用（重复点击不再累积批次、
+                    # 版本冲突不再崩页）
+                    demo_batches = [b for b in hcd_db.list_iaa_batches()
+                                    if int(b["coder_primary_id"])
+                                    == hcd_db.DEMO_CODER_ID]
+                    if demo_batches:
+                        batch_id = int(demo_batches[0]["id"])
+                    else:
+                        batch_id = hcd_db.create_iaa_batch(
+                            "演示批次（预编码）", 50, 2026,
+                            hcd_db.DEMO_CODER_ID, hcd_db.DEMO_CODER_ID2,
+                            created_by=int(actor["id"]))
                     alpha = (hcd_db.compute_batch_reliability(
                         int(batch_id), computed_by=int(actor["id"]))
                         if batch_id else {"ok": False})
@@ -676,21 +686,29 @@ def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
                         recut = hcd_cluster.recut_clusters(dendro, 5)
                         ranking = hcd_cluster.compute_hcd_typicality(dendro,
                                                                      recut)
+                        # 已有演示运行则复用版本号（UNIQUE 幂等）
+                        demo_runs = [r for r in hcd_cluster.list_hcd_cluster_runs()
+                                     if int(r["coder_id"] or 0)
+                                     == hcd_db.DEMO_CODER_ID]
                         run_id = hcd_cluster.save_hcd_cluster_run(
                             dendro, recut, ranking,
-                            version="演示-预编码", created_by=int(actor["id"]),
+                            version=demo_runs[0]["version"] if demo_runs
+                            else "演示-预编码",
+                            created_by=int(actor["id"]),
                             coder_id=hcd_db.DEMO_CODER_ID)
-                        for c in hcd_cluster.get_hcd_cluster_run(
-                                run_id)["clusters"]:
+                    if run_id:
+                        for c in (hcd_cluster.get_hcd_cluster_run(
+                                run_id) or {}).get("clusters", []):
                             hcd_cluster.set_hcd_cluster_locked(
                                 int(c["cluster_id"]), True,
                                 locked_by=int(actor["id"]))
                     ui_kit.flash(_t(
                         "演示数据就绪：编码 {seeded} 条 ×2 套，批次 #{bid}（α={ov}），"
-                        "聚类运行 #{rid}（簇已锁定）——④⑤⑦ 现已可全链查看。",
+                        "聚类运行 {rid}（簇已锁定）——④⑤⑦ 现已可全链查看。",
                         "Demo data ready.").format(
                             seeded=seeded["seeded"], bid=batch_id,
-                            ov=alpha.get("overall_alpha"), rid=run_id))
+                            ov=alpha.get("overall_alpha"),
+                            rid=f"#{run_id}" if run_id else "（复用已有）"))
                     st.rerun()
             with c_demo2:
                 if st.button(_t("清除演示数据", "Clear demo data"),
@@ -930,9 +948,21 @@ _EXPORT_COLUMNS = (
 
 
 @st.cache_data(show_spinner=False)
-def _matrix_rows_cached(coder_id: int, coded_count: int) -> List[Dict[str, Any]]:
-    """主标注者编码矩阵行缓存（编码计数变 → 键变；导出每轮重渲染不重查）。"""
+def _matrix_rows_cached(coder_id: int, fingerprint: str) -> List[Dict[str, Any]]:
+    """主标注者编码矩阵行缓存（键=编码内容指纹——计数不变但值被修订时
+    仍会失效，P1-3：冲突修订工作流曾导出修订前数值）。"""
     return hcd_db.get_matrix_rows(coder_id)
+
+
+def _matrix_content_fingerprint(coder_id: int) -> str:
+    """编码内容指纹（逐义位特征值序列 sha256；bundle/矩阵导出缓存共用）。"""
+    import hashlib
+
+    rows = hcd_db.get_matrix_rows(coder_id)
+    payload = [[int(r["id"]), sorted((r.get("features") or {}).items())]
+               for r in rows]
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
 def _render_matrix_export(batch: Dict[str, Any], latest_run: Dict[str, Any]) -> None:
@@ -953,7 +983,7 @@ def _render_matrix_export(batch: Dict[str, Any], latest_run: Dict[str, Any]) -> 
         ))
         return
     rows = _matrix_rows_cached(primary_id,
-                               hcd_db.count_coded_senses(primary_id))
+                               _matrix_content_fingerprint(primary_id))
     if not rows:
         st.warning(_t("矩阵行读取失败或义位池为空。", "No matrix rows."))
         return
@@ -1003,15 +1033,21 @@ def _render_matrix_export(batch: Dict[str, Any], latest_run: Dict[str, Any]) -> 
 # ============================================
 
 def _pick_matrix_coder(me: Dict[str, Any]) -> Optional[int]:
-    """聚类矩阵来源标注者：最新批次主标注者优先，否则首位落码者。"""
+    """聚类矩阵来源标注者：真实批次（主标注者>0）优先，否则首位真实落码者；
+    演示标注者（-1/-2）只在**无任何真实编码**时兜底——P0-1 修复：演示批次
+    （新批次 id DESC 排前）曾无条件遮蔽真实标注者矩阵。"""
     batches = hcd_db.list_iaa_batches()
     for b in batches:
-        if b.get("coder_primary_id"):
-            return int(b["coder_primary_id"])
+        pid = int(b.get("coder_primary_id") or 0)
+        if pid > 0:
+            return pid
     coders = hcd_db.list_coding_coders()
-    if int(me["id"]) in coders:
+    real = [c for c in coders if c > 0]
+    if int(me["id"]) in real:
         return int(me["id"])
-    return coders[0] if coders else None
+    if real:
+        return real[0]
+    return hcd_db.DEMO_CODER_ID if coders else None
 
 
 @st.cache_data(show_spinner=False)
@@ -1049,7 +1085,7 @@ def _render_hcd_dendrogram(dendro: Dict[str, Any]) -> None:
         f"方法：Gower 相异度（binary/nominal 不一致记 1，ordinal 归一差值）"
         f"+ average 联接（UPGMA），共 {dendro['n_senses']} 个义位、"
         f"{len(dendro['linkage'])} 次合并。{coph_note}层次树支持任意高度切割，"
-        f"k=5 是论文试点的探索性解，不是唯一正确答案。", ""))
+        f"k=5 是论文试点的探索性解，不是唯一正确答案。"))
 
 
 def _hcd_linkage_fun(condensed):
@@ -1084,7 +1120,7 @@ def _render_hcd_graph(graph: Dict[str, Any]) -> None:
         f"经典 MDS（Torgerson）前两主轴，解释率 "
         f"{float(graph.get('explained') or 0) * 100:.1f}%——两维投影不保证 "
         f"「原型几何居中」，以 medoid 星标呈现；边=簇内两两 Gower 距离"
-        f"（前 {len(graph.get('edges') or [])} 条，明细见运行导出）。", ""))
+        f"（前 {len(graph.get('edges') or [])} 条，明细见运行导出）。"))
 
 
 def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
@@ -1344,6 +1380,8 @@ def _render_hcd_division(me: Dict[str, Any], roles: set) -> None:
                             ).format(name=cluster["name"],
                                      state="锁定" if lock_it else "解锁"))
             st.rerun()
+        else:
+            st.error(_t("锁定状态写入失败（数据库异常），请重试。"))
 
 
 # ============================================
@@ -1542,6 +1580,9 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
             for m in members if int(m["sense_id"]) == sid),
         key="hcd_tpl_sense")
     sense_row = hcd_db.get_sense(sel_sid)
+    if not sense_row:
+        st.warning(_t("义位读取失败（数据异常）。"))
+        return
     vector = vector_by_sense.get(sel_sid, {})
     tpl = hcd_template.build_sense_template(
         {"sense_id": sel_sid, "lemma": sense_row["verb"],
@@ -1581,7 +1622,9 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
         st.caption(_t("OALD10 词典原文（拆语法码）：",
                       "OALD10 original: ") + str(tpl["oald"].get("definition")))
 
-    if bool(_EDITOR_PLUS & roles):
+    # 闸与 template_revision_db.CAN_REVISE_ROLES 对齐（sys_admin 不在数据层
+    # 允许集——页面放行会让其保存必抛 PermissionError 崩页，P1-6）
+    if bool(_REVISE_ROLES & roles):
         with st.expander(_t("✒️ 人工修订（版本留痕）", "✒️ Revise (versioned)"),
                          expanded=False):
             new_text = st.text_area(_t("模板文字", "Template text"),
@@ -1594,10 +1637,14 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                          key=f"hcd_btn_tpl_save_{sel_sid}",
                          disabled=new_text == current_text or not new_text.strip(),
                          type="primary"):
-                result = hcd_template.save_hcd_revision(
-                    sel_sid, new_text, me,
-                    note=rev_note_input or None,
-                    sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
+                try:
+                    result = hcd_template.save_hcd_revision(
+                        sel_sid, new_text, me,
+                        note=rev_note_input or None,
+                        sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
+                except PermissionError as e:  # 数据层闸兜底
+                    st.error(f"⛔ {e}")
+                    return
                 if result.get("ok"):
                     ui_kit.flash(_t("修订已保存（v{v}）。",
                                     ).format(v=result.get("version")))
@@ -1610,7 +1657,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                           expanded=False):
             st.dataframe(pd.DataFrame([{
                 "版本": f"v{r['version']}", "时间": r.get("created_at"),
-                "修订人": r.get("username") or r.get("actor_id"),
+                "修订人": r.get("edited_by_name") or r.get("edited_by"),
                 "要点": r.get("note") or "",
             } for r in history]), use_container_width=True, hide_index=True)
 
@@ -1624,12 +1671,13 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
 # ⑦ 复现材料导出（步骤 7：论文补充材料整套备份）
 # ============================================
 
-@st.cache_data(show_spinner=False)
-def _replication_bundle_rows(coder_id: int, sig: int) -> Dict[str, Any]:
+@st.cache_data(show_spinner=False, ttl=30)
+def _replication_bundle_rows(coder_id: int, sig: str) -> Dict[str, Any]:
     """复现材料行集（batch67 重构：一次取数构建全部件，zip/单件共用）。
 
-    sig = 编码计数指纹（编码变化 → 缓存键变；30s 级新鲜度对导出足够）。
-    返回 {filename: {"title": str, "rows": [...]}}；空件不出现。
+    sig = 编码内容指纹 + 运行/批次计数（编码修订、运行增删、批次增删任一
+    变化 → 键变；ttl=30 兜底时间维度——兑现 docstring 新鲜度口径，P1-4）。
+    返回 {filename: {"title": str, "rows": [...], "bytes": ...}}；空件不出现。
     """
     bundle: Dict[str, Any] = {}
     names = _user_name_map()
@@ -1671,6 +1719,8 @@ def _replication_bundle_rows(coder_id: int, sig: int) -> Dict[str, Any]:
                 "冲突条目": len(latest.get("conflicts") or []),
                 "时间": latest["computed_at"]})
         batch = hcd_db.get_iaa_batch(int(b["id"]))
+        if not batch:
+            continue  # P1-7：批次读取失败跳过（fail-open）
         for sid in batch.get("sense_id_list", []):
             s = hcd_db.get_sense(sid)
             if s:
@@ -1699,7 +1749,7 @@ def _replication_bundle_rows(coder_id: int, sig: int) -> Dict[str, Any]:
 
     matrix_full = hcd_cluster.load_hcd_matrix(coder_id) if coder_id else None
     dendro_full = None
-    if matrix_full and matrix_full["ok"]:
+    if matrix_full and matrix_full["ok"] and hcd_cluster.HAS_SCIPY:
         dendro_full = _build_dendro_cached(matrix_full, hcd_cluster.DEFAULT_K)
     if dendro_full:
         link_rows = [{"合并序": i + 1, "簇1": round(r[0], 4),
@@ -1801,7 +1851,18 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
         "③α 信度报告与抽样清单 ④Gower 矩阵/聚类输出/谱系树数据 "
         "⑤子簇成员与典型性 ⑥图式与释义模板样例。", "Replication package."))
     coded = hcd_db.count_coded_senses(coder_id) if coder_id else 0
-    bundle = _replication_bundle_rows(int(coder_id), int(coded))
+    sig = "|".join((
+        str(coded),
+        str(len(hcd_cluster.list_hcd_cluster_runs())),
+        str(len(hcd_db.list_iaa_batches())),
+        _matrix_content_fingerprint(coder_id) if coder_id else "0",
+    ))
+    try:
+        bundle = _replication_bundle_rows(int(coder_id), sig)
+    except Exception as e:  # noqa: BLE001 —— P1-7：bundle 任一读失败降级不崩页
+        st.error(_t("复现材料构建失败（数据库异常）：", "Bundle build failed: ")
+                 + str(e))
+        return
     if not bundle:
         st.info(_t("平台尚无产物——先完成①导入/②标注/③信度/④聚类。"))
         st.caption(_t(

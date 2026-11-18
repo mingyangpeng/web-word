@@ -155,6 +155,11 @@ class TestClusterCompute:
                     "method", "metric", "k", "cut_height", "members",
                     "cophenetic"):
             assert key in dendro, key
+        # P1-1 回归锚：cophenetic 必须算出（旧实现恒 None——解包/口径双 bug）
+        if HAS_SCIPY:
+            assert dendro["cophenetic"] is not None, \
+                "cophenetic 恒 None——squareform/cophenet 口径回归"
+            assert -1.0 <= dendro["cophenetic"] <= 1.0
         assert dendro["method"] == "average" and dendro["metric"] == "gower"
         assert dendro["n_senses"] == 8
         assert len(dendro["linkage"]) == 7
@@ -241,6 +246,29 @@ class TestClusterCompute:
             assert cur.fetchone()["n"] == 0
         # 重复删除 → False
         assert hcd_cluster.delete_hcd_cluster_run(run1) is False
+
+    def test_locked_cluster_frozen(self, cluster_sandbox):
+        """P1-2 回归锚：锁定簇成员不可并出/并入/拆出（G3 冻结语义）。"""
+        matrix, dendro, recut, ranking = self._prepare(cluster_sandbox)
+        run_id = hcd_cluster.save_hcd_cluster_run(dendro, recut, ranking)
+        run = hcd_cluster.get_hcd_cluster_run(run_id)
+        c1, c2 = run["clusters"][0], run["clusters"][1]
+        sid = int(c1["members"][0]["sense_id"])
+        assert hcd_cluster.set_hcd_cluster_locked(
+            int(c1["cluster_id"]), True, locked_by=1) is True
+        # 并出（拆出）被拒
+        assert hcd_cluster.split_hcd_member(sid, run_id) is None
+        # 并入锁定簇（目标=锁定簇）被拒
+        assert hcd_cluster.reassign_hcd_member(
+            int(c2["members"][0]["sense_id"]), run_id,
+            c1["cluster_no"]) is False
+        # 从锁定簇并出到开放簇被拒
+        assert hcd_cluster.reassign_hcd_member(
+            sid, run_id, c2["cluster_no"]) is False
+        # 解锁后操作恢复
+        hcd_cluster.set_hcd_cluster_locked(int(c1["cluster_id"]), False)
+        assert hcd_cluster.reassign_hcd_member(
+            sid, run_id, c2["cluster_no"]) is True
 
     def test_merge_and_split(self, cluster_sandbox):
         matrix, dendro, recut, ranking = self._prepare(cluster_sandbox)
@@ -331,3 +359,30 @@ class TestReplicationBundle:
             assert r["簇"] == first["cluster_no"]
         # ① 甄别清单覆盖全池（保留+剔除）
         assert len(bundle["hcd_screening_list.xlsx"]["rows"]) == 8
+
+
+class TestPickMatrixCoder:
+    """P0-1 回归锚：真实批次主标注者优先于演示标注者（-1 永不遮蔽真实编码）。"""
+
+    def test_real_batch_preferred_over_demo(self, cluster_sandbox):
+        hcd_db.ensure_hcd_tables()
+        from src import hcd_platform_page
+
+        me = {"id": 7, "username": "u7", "display_name": "u7"}
+        # 场景：先建演示批次（coder=-1），真实标注者 7 编码后建真实批次
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        hcd_db.seed_demo_codings()
+        hcd_db.create_iaa_batch("演示批次", 10, 2026, -1, None)
+        # 无真实批次但有真实落码 → 真实落码者优先
+        rows = hcd_db.list_senses(status="保留")
+        hcd_db.save_coding(int(rows[0]["id"]), 7, _coding_payload(0))
+        assert hcd_platform_page._pick_matrix_coder(me) == 7
+        # 真实批次（主标注者=7）存在 → 优先于演示批次
+        hcd_db.create_iaa_batch("真实批次", 10, 2026, 7, None)
+        assert hcd_platform_page._pick_matrix_coder(me) == 7
+        # 只有演示批次 + 无真实落码 → 才回落演示（-1）
+        hcd_db.upsert_senses([_sense("temp9", "1", "临时义")])
+        demo_only_me = {"id": 42, "username": "u42", "display_name": "u42"}
+        hcd_db.save_coding(int(rows[0]["id"]), 9, _coding_payload(0))  # 非演示落码
+        # 落码者含真实 id(7/9) → real 非空 → 返回 7（不再回落 -1）
+        assert hcd_platform_page._pick_matrix_coder(demo_only_me) == 7

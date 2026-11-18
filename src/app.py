@@ -283,14 +283,26 @@ def _restore_session_from_cookie() -> None:
         return
     user_id = session_db.resolve_session(token)
     if not user_id:
+        # P1-2 审计：无效/过期/被撤销 token 的恢复尝试留痕（盗用重放可见）
+        from src.users_db import _audit_login
+
+        _audit_login("(cookie)", False, "cookie_restore_rejected")
         return
     info = get_user_by_id(user_id)
     if not info:
         # 账号已停用/删除：服务端会话立即撤销（下次不再恢复）
         session_db.revoke_session(token)
+        from src.users_db import _audit_login
+
+        _audit_login("(cookie)", False, "cookie_restore_user_disabled")
         return
+    from src.users_db import _audit_login
+
+    _audit_login(info["username"], True, detail="cookie_restore")
     st.session_state["user"] = info
     st.session_state[_USER_DB_BACKED_KEY] = True
+    # 当前会话 token 存 session_state（登出撤销权威来源，同登录分支）
+    st.session_state["_remember_token"] = token
 
 
 def _logout() -> None:
@@ -307,8 +319,11 @@ def _logout() -> None:
     渲染 JS 清浏览器 cookie）。规范 §6-5「不做 cookie 持久化」由 batch64
     记住我升级取代，登出双清是其安全底线。
     """
-    # 会话双清（先于全清读 cookie/user——全清后两者都没了）
-    _token = _read_session_cookie()
+    # 会话双清（先于全清读 token/user——全清后两者都没了）。
+    # P0-1 修复：st.context.cookies 是 WebSocket 握手快照（连接期不变），
+    # 同标签页「登录后不刷新就登出」读不到刚写的 token——权威来源是
+    # session_state["_remember_token"]（登录/恢复时落），cookie 快照只兜底
+    _token = st.session_state.get("_remember_token") or _read_session_cookie()
     if _token:
         session_db.revoke_session(_token)
     # 续接点落盘（FX-29/FX-31 对接：上次位置=上次登出时所在页；写库失败
@@ -2159,7 +2174,10 @@ def _render_login_section() -> None:
         # （内联 if 形态而非 on_click 回调：st.context 需在脚本运行期读 cookie）
         if st.sidebar.button(_t("🔒 登出其他设备"), key="revoke_other_button",
                              use_container_width=True):
-            _token = _read_session_cookie()
+            # except_token 取 session_state 权威值（快照读不到当次 token——
+            # 否则会误撤本机活会话/保留死 token，P1-4）
+            _token = (st.session_state.get("_remember_token")
+                      or _read_session_cookie())
             n_revoked = session_db.revoke_all_for_user(
                 int(user["id"]), except_token=_token)
             if n_revoked:
@@ -2182,6 +2200,8 @@ def _render_login_section() -> None:
         st.markdown("**" + _t("🔐 登录") + "**")
         username = st.text_input(_t("用户名"), key="login_username", max_chars=50)
         password = st.text_input(_t("密码"), type="password", key="login_password", max_chars=128)
+        # 默认勾选＝产品决策（用户明确要求「刷新保持登录」）；共享终端场景
+        # 请取消勾选并以「退出登录」收尾（R1-6 全清仍兜底）
         remember = st.checkbox(_t("记住登录（30 天）", "Remember me (30 days)"),
                                value=True, key="login_remember")
         submitted = st.form_submit_button(_t("登录"), use_container_width=True)
@@ -2198,6 +2218,13 @@ def _render_login_section() -> None:
                 token = session_db.create_session(int(info["id"]))
                 if token:
                     st.session_state["_pending_session_cookie"] = token
+                    # 权威 token 存 session_state（cookie 桥写入后 st.context
+                    # 快照仍不会更新——登出撤销/except_token 必须从这里读）
+                    st.session_state["_remember_token"] = token
+            # 旧 cookie 的孤儿会话：换账号/重复登录时立即撤销（P2-2）
+            old_token = _read_session_cookie()
+            if old_token:
+                session_db.revoke_session(old_token)
             # 登录落地三分支（FX-29，规范 §9 L242）：有待办→协作收件箱；
             # 有续接点→上次位置；首次→搜索释义。只在登录成功这一刻写初始
             # page（RV12-1：切页只在回调/登录一次性写点写会话——按钮式侧边

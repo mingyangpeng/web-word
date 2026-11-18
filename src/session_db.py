@@ -75,12 +75,14 @@ def create_session(user_id: int,
         return None
     try:
         token = secrets.token_urlsafe(32)
-        expires = datetime.now() + timedelta(days=int(days))
         with get_db_cursor() as cursor:
+            # expires_at 由 SQL 侧 NOW() 生成（P1-1：Python datetime.now() 在
+            # 容器=UTC、MySQL 会话时区=+08:00，两端墙钟错配会提前过期——
+            # 统一以 SQL 时钟为单一事实源，负 days 即过去时刻，测试用）
             cursor.execute(
                 """INSERT INTO user_sessions (user_id, token_hash, expires_at)
-                   VALUES (%s, %s, %s)""",
-                (user_id, _hash_token(token), expires),
+                   VALUES (%s, %s, DATE_ADD(NOW(), INTERVAL %s DAY))""",
+                (user_id, _hash_token(token), int(days)),
             )
         purge_expired()
         return token
@@ -109,15 +111,17 @@ def resolve_session(token: str, sliding: bool = True) -> Optional[int]:
             if not row:
                 return None
             if sliding:
-                from datetime import datetime, timedelta
-
+                # 阈值比较用 Python 墙钟差（时区偏移对 15 天阈-immaterial）；
+                # 顺延量由 SQL 时钟生成（P1-1 单一事实源）
                 remaining = row["expires_at"] - datetime.now()
                 if remaining < timedelta(days=SESSION_TTL_DAYS // 2):
+                    # SQL 侧顺延（时区单一事实源）；有效性条件防良性 TOCTOU
                     cursor.execute(
                         """UPDATE user_sessions
-                           SET expires_at = %s WHERE token_hash = %s""",
-                        (datetime.now() + timedelta(days=SESSION_TTL_DAYS),
-                         _hash_token(token)),
+                           SET expires_at = DATE_ADD(NOW(), INTERVAL %s DAY)
+                           WHERE token_hash = %s
+                             AND revoked_at IS NULL AND expires_at > NOW()""",
+                        (SESSION_TTL_DAYS, _hash_token(token)),
                     )
             return int(row["user_id"])
     except Exception as e:
