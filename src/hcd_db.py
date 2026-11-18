@@ -547,7 +547,9 @@ def get_senses_by_ids(ids: List[int]) -> List[Dict[str, Any]]:
         with get_db_cursor() as cursor:
             placeholders = ",".join(["%s"] * len(ids))
             cursor.execute(
-                f"""SELECT id, verb, levin_class, sense_index, sense_label, status
+                f"""SELECT id, verb, levin_class, sense_index, sense_label,
+                           definition, example, status, reject_reason,
+                           membership, membership_note, dual_evidence_note
                     FROM hcd_senses WHERE id IN ({placeholders})""",
                 [int(i) for i in ids],
             )

@@ -112,6 +112,20 @@ revoked_at`——resolve 只认未过期未撤销 + 滑动续期（剩余<TTL/2 
 登出双清（revoked_at + JS 清 cookie）防重放；改密 revoke_all 轮换；
 「登出其他设备」revoke_all(except_token=本机)。
 
+## 4c. 演示数据（批次 68，src/hcd_db.py）
+
+`seed_demo_codings()` 按 **Levin 类别确定性生成**（crc32 哈希 → 同类同向量 →
+同类聚成一簇）全部保留义位的演示编码，主/副两套（coder_id=**-1/-2**，非真实
+账号、无 FK 约束），副标注者带小幅扰动（α≈0.76 演示达标）。用途：人工编码
+完成前让 ③信度/④聚类/⑤模板/⑦导出 **全链可演示可验收**——d1「程序预编码」
+同款先例，**非研究数据**。
+
+`clear_demo_data()` 一键归零：只删 coder_id∈{-1,-2} 的编码与版本快照、
+coder_primary_id=-1 的批次、coder_id=-1 的聚类运行——**真实研究数据零触碰**。
+
+矩阵选择口径（`_pick_matrix_coder`）：**真实批次（主标注者 id>0）优先**，
+演示标注者只在无任何真实编码时兜底——演示数据永不遮蔽真实研究矩阵。
+
 ## 5. 导入操作
 
 两条入口共用同一管道（解析 `src/hcd_import.py` + 落库 `src/hcd_db.py`）：

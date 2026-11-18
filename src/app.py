@@ -303,6 +303,10 @@ def _restore_session_from_cookie() -> None:
     st.session_state[_USER_DB_BACKED_KEY] = True
     # 当前会话 token 存 session_state（登出撤销权威来源，同登录分支）
     st.session_state["_remember_token"] = token
+    # 恢复登录走与表单登录同一落地三分支（P2-7：上次位置优先——体验对齐；
+    # 仅在 page 未设时写，用户手动切页不被劫持）
+    if not st.session_state.get("page"):
+        st.session_state["page"] = _landing_page_for(info)
 
 
 def _logout() -> None:
@@ -2225,6 +2229,10 @@ def _render_login_section() -> None:
             old_token = _read_session_cookie()
             if old_token:
                 session_db.revoke_session(old_token)
+                if not remember:
+                    # 免记忆登录：旧 cookie 对应会话已撤销 → 浏览器 cookie
+                    # 也一并清（留在浏览器只会每轮被恢复链拒绝）
+                    st.session_state["_pending_cookie_clear"] = True
             # 登录落地三分支（FX-29，规范 §9 L242）：有待办→协作收件箱；
             # 有续接点→上次位置；首次→搜索释义。只在登录成功这一刻写初始
             # page（RV12-1：切页只在回调/登录一次性写点写会话——按钮式侧边

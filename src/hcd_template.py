@@ -28,6 +28,7 @@ from src.template_engine import (
 )
 from src.template_revision_db import (
     get_latest_revision,
+    get_latest_revisions,
     list_revisions,
     save_revision,
 )
@@ -153,6 +154,11 @@ def save_hcd_revision(sense_id: int, revision_text: str, actor: Any,
 def latest_hcd_revision(sense_id: int) -> Optional[Dict[str, Any]]:
     """单义位最新人工修订（无修订/库不可用 → None——回退引擎草稿）。"""
     return get_latest_revision(HCD_CATEGORY, HCD_LANGUAGE, sense_id)
+
+
+def latest_hcd_revisions(sense_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+    """批量取最新人工修订（bundle 导出 N+1 收口；{sense_id: 行}）。"""
+    return get_latest_revisions(HCD_CATEGORY, HCD_LANGUAGE, sense_ids)
 
 
 def list_hcd_revisions(sense_id: int, limit: int = 20) -> List[Dict[str, Any]]:

@@ -1032,22 +1032,58 @@ def _render_matrix_export(batch: Dict[str, Any], latest_run: Dict[str, Any]) -> 
 # ④ 语义分析（步骤 4：Gower/UPGMA/谱系树/MDS/原型/G3 锁定）
 # ============================================
 
-def _pick_matrix_coder(me: Dict[str, Any]) -> Optional[int]:
-    """聚类矩阵来源标注者：真实批次（主标注者>0）优先，否则首位真实落码者；
-    演示标注者（-1/-2）只在**无任何真实编码**时兜底——P0-1 修复：演示批次
-    （新批次 id DESC 排前）曾无条件遮蔽真实标注者矩阵。"""
+def _matrix_coder_candidates(me: Dict[str, Any]) -> List[int]:
+    """矩阵来源候选（有序去重）：真实批次主标注者（最新在前）→ 其他真实
+    落码者 → 当前用户 → 演示标注者（-1，仅在有演示编码时兜底）。"""
+    candidates: List[int] = []
     batches = hcd_db.list_iaa_batches()
     for b in batches:
         pid = int(b.get("coder_primary_id") or 0)
-        if pid > 0:
-            return pid
+        if pid > 0 and pid not in candidates:
+            candidates.append(pid)
     coders = hcd_db.list_coding_coders()
-    real = [c for c in coders if c > 0]
-    if int(me["id"]) in real:
-        return int(me["id"])
-    if real:
-        return real[0]
-    return hcd_db.DEMO_CODER_ID if coders else None
+    if int(me["id"]) in coders and int(me["id"]) not in candidates:
+        candidates.append(int(me["id"]))
+    for c in coders:
+        if c > 0 and c not in candidates:
+            candidates.append(c)
+    if hcd_db.DEMO_CODER_ID in coders and \
+            hcd_db.DEMO_CODER_ID not in candidates:
+        candidates.append(hcd_db.DEMO_CODER_ID)
+    return candidates
+
+
+def _pick_matrix_coder(me: Dict[str, Any]) -> Optional[int]:
+    """聚类矩阵来源标注者（兼容旧签名：取候选首位）。"""
+    candidates = _matrix_coder_candidates(me)
+    return candidates[0] if candidates else None
+
+
+def _pick_matrix_with_fallback(
+        me: Dict[str, Any]) -> Tuple[Optional[int], Optional[Dict[str, Any]], str]:
+    """按完整率逐候选降级选矩阵（P0-1 反向问题修复）。
+
+    真实来源（部分编码）会挡住完整的演示矩阵——逐候选试 load_hcd_matrix，
+    取第一个 ok=True 的来源；全部不完整时取**完整率最高**者（页面据此显示
+    闸提示，探索模式）。
+
+    Returns:
+        (coder_id, matrix, mode)：mode ∈ {"ok", "incomplete", "none"}。
+    """
+    best: Tuple[Optional[int], Optional[Dict[str, Any]], str] = (
+        None, None, "none")
+    best_ratio = -1.0
+    for coder in _matrix_coder_candidates(me):
+        matrix = hcd_cluster.load_hcd_matrix(coder)
+        total = matrix.get("total") or 0
+        done = total - (matrix.get("incomplete") or 0)
+        ratio = done / total if total else 0.0
+        if matrix.get("ok"):
+            return coder, matrix, "ok"
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best = (coder, matrix, "incomplete")
+    return best
 
 
 @st.cache_data(show_spinner=False)
@@ -1128,16 +1164,15 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
     if not hcd_cluster.HAS_SCIPY:
         st.warning(_t("scipy 未安装，语义分析不可用（pip install scipy）。"))
         return
-    coder_id = _pick_matrix_coder(me)
-    if coder_id is None:
+    coder_id, matrix, mode = _pick_matrix_with_fallback(me)
+    if mode == "none":
         st.info(_t("尚无任何编码——先在「② 语义特征标注」完成编码，"
                    "再回来做聚类。"))
         st.caption(_t(
             "💡 想先看完整链路效果？「③ 信度核验」页有「🎬 生成演示数据」一键"
             "预编码演示（可清除）。"))
         return
-    matrix = hcd_cluster.load_hcd_matrix(coder_id)
-    if not matrix["ok"]:
+    if mode == "incomplete":
         done = matrix["total"] - matrix["incomplete"]
         st.warning(_t(
             "编码矩阵不完整：{done}/{total} 个保留义位的 15 项聚类特征齐全"
@@ -1510,9 +1545,8 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
             "No locked clusters — complete G3 review in tab ④ first."))
         return
 
-    coder_id = _pick_matrix_coder(me)
-    matrix = hcd_cluster.load_hcd_matrix(coder_id)
-    if not matrix["ok"]:
+    coder_id, matrix, mode = _pick_matrix_with_fallback(me)
+    if mode != "ok":
         st.warning(_t("编码矩阵不完整——回「②」补标后回来。"))
         return
     vector_by_sense = {m["sense_id"]: m["features"] for m in matrix["members"]}
@@ -1721,14 +1755,15 @@ def _replication_bundle_rows(coder_id: int, sig: str) -> Dict[str, Any]:
         batch = hcd_db.get_iaa_batch(int(b["id"]))
         if not batch:
             continue  # P1-7：批次读取失败跳过（fail-open）
-        for sid in batch.get("sense_id_list", []):
-            s = hcd_db.get_sense(sid)
-            if s:
-                sample_rows.append({
-                    "批次": f"#{b['id']} {b['name']}", "seed": b["seed"],
-                    "义位": f"{s['verb']}-S{s['sense_index']} {s['sense_label']}",
-                    "Levin": s["levin_class"] or "",
-                    "成员判定": s["membership"] or ""})
+        # 批量取义位（P2-4：逐条 get_sense 的 N+1 收口）
+        sample_senses = hcd_db.get_senses_by_ids(
+            batch.get("sense_id_list", []))
+        for s in sample_senses:
+            sample_rows.append({
+                "批次": f"#{b['id']} {b['name']}", "seed": b["seed"],
+                "义位": f"{s['verb']}-S{s['sense_index']} {s['sense_label']}",
+                "Levin": s["levin_class"] or "",
+                "成员判定": s["membership"] or ""})
     if alpha_rows:
         bundle["hcd_reliability_report.xlsx"] = {
             "title": "③ Krippendorff's α 信度报告", "rows": alpha_rows}
@@ -1807,11 +1842,16 @@ def _replication_bundle_rows(coder_id: int, sig: str) -> Dict[str, Any]:
                              for m in members]},
                 [vector_by_sense[int(m["sense_id"])] for m in members],
                 feature_meta)
+            # 批量取最新修订（P2-4：逐条 latest 的 N+1 收口）
+            member_ids = [int(m["sense_id"]) for m in members]
+            rev_map = hcd_template.latest_hcd_revisions(member_ids)
+            sense_rows = {int(r["id"]): r for r in
+                          hcd_db.get_senses_by_ids(member_ids)}
             for m in members:
                 sid = int(m["sense_id"])
                 vector = vector_by_sense[sid]
-                rev = hcd_template.latest_hcd_revision(sid)
-                sense_row = hcd_db.get_sense(sid)
+                rev = rev_map.get(sid)
+                sense_row = sense_rows.get(sid)
                 tpl = hcd_template.build_sense_template(
                     {"sense_id": sid, "lemma": m["verb"],
                      "sense_no": m["sense_index"], "sense_label": m["sense_label"],
@@ -1845,7 +1885,7 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
     """步骤 7：复现材料导出（单件逐一下载 + 一键整套 zip 备份）。"""
     if _gate(_REVIEWER_PLUS, "导出复现材料") is None:
         return
-    coder_id = _pick_matrix_coder(me) or 0
+    coder_id, matrix, mode = _pick_matrix_with_fallback(me)
     st.caption(_t(
         "整套试点产物备份（论文补充材料）：①义位甄别清单 ②完整标注表 "
         "③α 信度报告与抽样清单 ④Gower 矩阵/聚类输出/谱系树数据 "
