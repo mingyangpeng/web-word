@@ -90,7 +90,7 @@ Streamlit 界面       src/app.py
   | `schema_migrations` | 结构版本记录 | 供 `init_database()` 判断迁移 |
 
   协作/编纂/媒体/供应商/导入导出等域的表见 `src/users_db.py`、`annotation_flow.py`、
-  `reliability.py`、`category_study.py`、`hcd_db.py`（人机协同范畴化建模平台 6 表，
+  `reliability.py`、`category_study.py`、`hcd_db.py`（人机协同范畴化建模平台 9 表，
   与 category_study 刻意分表——d2 编码手册特征语义不同且需 coder 维度）、`zh_dict.py`、
   `media_db.py`、`writing_db.py`、`lexical_db.py`、`llm_providers_db.py`、
   `registry_db.py` 等模块各自的 DDL。
