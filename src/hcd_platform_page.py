@@ -306,6 +306,64 @@ def _render_coding_import(upfile: Any) -> None:
         st.rerun()
 
 
+def _screening_autosave_diff(
+        edited_rows: List[Dict[str, Any]],
+        snapshot: Dict[int, Dict[str, Optional[str]]],
+) -> List[Tuple[int, str, Optional[str]]]:
+    """data_editor 编辑与落库快照 diff（自动保存纯函数，可测）。
+
+    规则与手动保存一致：手写非空 → 自定义原因优先；保留行原因恒空；
+    剔除行缺原因（勾选手写皆空）→ 跳过（页面提示）。
+    """
+    changed: List[Tuple[int, str, Optional[str]]] = []
+    for row in edited_rows:
+        sid = int(row["id"])
+        snap = snapshot.get(sid)
+        if not snap:
+            continue
+        hand = str(row.get("hand") or "").strip()
+        pick = row.get("pick") or None
+        new_status = row.get("status") or snap["status"]
+        new_reason = (hand[:128] or pick
+                      or (snap["reason"] if new_status == snap["status"]
+                          else None))
+        if new_status == "保留":
+            new_reason = None
+        if new_status == "剔除" and not new_reason:
+            continue  # 缺原因不落库（页面警示）
+        if (new_status != snap["status"]
+                or new_reason != (snap["reason"] or None)):
+            changed.append((sid, new_status, new_reason))
+    return changed
+
+
+def _screening_editor_autosave() -> None:
+    """data_editor on_change 回调：单元格提交即 diff 落库（自动保存）。
+
+    上下文经 session_state 传入（渲染时落 hcd_scr_rows_snapshot /
+    hcd_scr_active_key）；编辑值在回调时已更新至 session_state[key]。
+    """
+    key = st.session_state.get("hcd_scr_active_key")
+    snapshot = st.session_state.get("hcd_scr_rows_snapshot")
+    edited = st.session_state.get(key)
+    if edited is None or snapshot is None:
+        return
+    rows = [{"id": int(r["id"]),
+             "status": r.get("状态"),
+             "pick": r.get("剔除原因（勾选）"),
+             "hand": r.get("剔除原因（手写）")}
+            for _, r in edited.iterrows()]
+    changed = _screening_autosave_diff(rows, snapshot)
+    ok = sum(1 for sid, status, reason in changed
+             if hcd_db.update_sense_judgment(sid, status, reason))
+    if ok:
+        ui_kit.flash(_t("已自动保存 {n} 条判定修改。",
+                        "Auto-saved {n} judgment change(s).").format(n=ok))
+        for sid, status, reason in changed[:3]:
+            snapshot[sid] = {"status": status, "reason": reason}
+    st.session_state["hcd_scr_rows_snapshot"] = snapshot
+
+
 def _render_screening_workbench(roles: set) -> None:
     """逐条义位甄别判定（过滤 + data_editor 批量保存）。"""
     st.markdown(
@@ -374,9 +432,15 @@ def _render_screening_workbench(roles: set) -> None:
     # —— key 绑定过滤器组合，换过滤即换编辑器（旧编辑态随旧 key 丢弃）
     editor_key = (f"hcd_scr_editor_{sel_status}_{sel_levin}_"
                   f"{kw or ''}_{'edit' if can_edit else 'ro'}")
+    # 自动保存上下文（on_change 回调 diff 落库；batch70-cont④）
+    st.session_state["hcd_scr_active_key"] = editor_key
+    st.session_state["hcd_scr_rows_snapshot"] = {
+        int(r["id"]): {"status": r["status"],
+                       "reason": r["reject_reason"] or None} for r in rows}
     edited = st.data_editor(
         df, use_container_width=True, hide_index=True, num_rows="fixed",
-        column_config=colcfg, key=editor_key)
+        column_config=colcfg, key=editor_key,
+        on_change=_screening_editor_autosave if can_edit else None)
     changed: List[Tuple[int, str, Optional[str]]] = []
     reject_missing_reason = 0
     for _, row in edited.iterrows():
@@ -412,11 +476,13 @@ def _render_screening_workbench(roles: set) -> None:
     _full = next((r for r in rows if int(r["id"]) == view_id), None)
     if _full:
         with st.container(border=True):
-            st.markdown(f"**{_full['verb']}（义项{_full['sense_index']}）"
-                        f"{_full['sense_label']}**　"
-                        + get_badge_html(_full["status"],
-                                         "#2f855a" if _full["status"] == "保留"
-                                         else "#c53030"))
+            st.markdown(
+                f"**{_full['verb']}（义项{_full['sense_index']}）"
+                f"{_full['sense_label']}**　"
+                + get_badge_html(_full["status"],
+                                 "#2f855a" if _full["status"] == "保留"
+                                 else "#c53030"),
+                unsafe_allow_html=True)
             st.caption(f"{_t('Levin 类别', 'Levin class')}："
                        f"{_full['levin_class'] or '—'}"
                        + (f"　·　{_t('剔除原因', 'Reason')}："
@@ -427,7 +493,8 @@ def _render_screening_workbench(roles: set) -> None:
                             f"{_full['definition']}")
             if _full.get("example"):
                 st.markdown(f"**{_t('典型例句', 'Example')}**：*{_full['example']}*")
-    if st.button(_t("保存判定修改", "Save judgment changes"),
+    if st.button(_t("保存判定修改（单元格提交时已自动保存）",
+                    "Save judgment changes"),
                  key="hcd_btn_save_judgment",
                  disabled=not changed or reject_missing_reason > 0):
         if _gate(_EDITOR_PLUS, "甄别判定修改") is None:

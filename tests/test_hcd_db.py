@@ -483,3 +483,49 @@ class TestDemoData:
         assert counts["codings"] >= 2
         assert hcd_db.count_coded_senses(7) == 1          # 真实编码保留
         assert hcd_db.count_coded_senses(hcd_db.DEMO_CODER_ID) == 0
+
+
+class TestScreeningAutosaveDiff:
+    """甄别工作台自动保存 diff（page 层纯函数；规则四路径）。"""
+
+    def _edited(self, sid, status, pick, hand):
+        return {"id": sid, "status": status, "pick": pick, "hand": hand}
+
+    SNAPSHOT = {291: {"status": "剔除", "reason": "非位移义"},
+                292: {"status": "剔除", "reason": "语料复核剔除"},
+                293: {"status": "保留", "reason": None}}
+
+    def _page_fn(self):
+        from src.hcd_platform_page import _screening_autosave_diff
+        return _screening_autosave_diff
+
+    def test_handwritten_overrides_pick(self):
+        fn = self._page_fn()
+        rows = [self._edited(291, "剔除", "非位移义", "走查手写自定义原因")]
+        changed = fn(rows, self.SNAPSHOT)
+        assert changed == [(291, "剔除", "走查手写自定义原因")]
+
+    def test_handwritten_empty_falls_back_to_pick(self):
+        fn = self._page_fn()
+        rows = [self._edited(291, "剔除", "原地自含运动", "")]
+        changed = fn(rows, self.SNAPSHOT)
+        assert changed == [(291, "剔除", "原地自含运动")]
+
+    def test_retained_row_reason_forced_none(self):
+        fn = self._page_fn()
+        rows = [self._edited(293, "保留", None, "")]
+        assert fn(rows, self.SNAPSHOT) == []  # 无变化（保留行原因恒空）
+        # 保留行即使误填勾选原因，落库时也强制清空（口径不变）
+        rows2 = [self._edited(293, "保留", "非位移义", "")]
+        assert fn(rows2, self.SNAPSHOT) == []
+
+    def test_reject_without_reason_skipped(self):
+        fn = self._page_fn()
+        rows = [self._edited(293, "剔除", None, None)]  # 剔除但无原因
+        assert fn(rows, self.SNAPSHOT) == []
+
+    def test_no_change_no_output(self):
+        fn = self._page_fn()
+        rows = [self._edited(291, "剔除", "非位移义", ""),
+                self._edited(293, "保留", None, "")]
+        assert fn(rows, self.SNAPSHOT) == []
