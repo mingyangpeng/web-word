@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2026-11-20 · 批次 83：就绪度清单会话链条目同步（自动轮巡视件）
+
+- COMMERCIAL_READINESS.md「会话超时」行停在批次 64 口径——补批次 72~75 加固事实：恢复失败闩锁（防逐轮审计洪水）、双态解析 resolve_session_checked（MySQL 瞬时故障≠无效 token，库抖动不落闩不留误导审计）、恢复成功即重写 cookie max-age（与 DB 滑动续期对齐）、恢复落地当轮生效、改密清 _remember_token、应用层 15+6 测试锚——运营前安全清单与代码实态对齐
+- 全量 **3343 passed / 0 failed**（持平——纯文档同步）
+
 ## 2026-11-20 · 批次 82：基线 lint 清理——F401/F841/W391 全清（自动轮巡视件）
 
 - batch81 全目录 flake8 基线 84 条中的**死代码类**全清（-7→77，余量全为 E501 长字符串块/E303 空行等结构性项，不动）：llm_api 未用 hashlib import＋文件尾空行；schema_family 未用 Optional＋未用 members 纯推导式（families 用 members_idx 直取）；tools/pack_check 未用 Optional；users_admin_page 未用 FEATURE_SPECS import＋未用 grouped 字典推导式（循环直取 _SIDEBAR_ZONES）——六处均先核 RHS 无副作用再删

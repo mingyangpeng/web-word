@@ -14,7 +14,7 @@
 | SQL 注入 | 【已就绪】 | 全仓参数化（占位符）审计通过（批次 52 review）；LIKE 通配符转义（data_pages） |
 | XSS | 【已就绪】 | 用户生成内容渲染前 `_html_escape`；Streamlit 组件自带转义 |
 | CSV 公式注入 | 【已就绪】 | 导出/预览统一走 `security.sanitize_csv_dataframe` |
-- 会话超时【已闭环（批次 64）】："记住我"已落地——src/session_db.py 会话表（token 只存 SHA-256、TTL 30 天滑动续期、可撤销）+ cookie 同源桥 + 登出双清 + 改密轮换；HttpOnly 不可得（JS 写 cookie）由高熵不透明 token + 服务端撤销兜底；「登出其他设备」自服务入口已上（侧边栏）
+- 会话超时【已闭环（批次 64，批次 72~75 加固）】："记住我"已落地——src/session_db.py 会话表（token 只存 SHA-256、TTL 30 天滑动续期、可撤销）+ cookie 同源桥 + 登出双清 + 改密轮换；HttpOnly 不可得（JS 写 cookie）由高熵不透明 token + 服务端撤销兜底；「登出其他设备」自服务入口已上（侧边栏）。批次 72~75 加固：恢复失败闩锁（拒绝不再逐轮重放审计）＋双态解析（MySQL 瞬时故障 ≠ 无效 token——库抖动不落闩不留误导审计，resolve_session_checked）＋恢复成功即重写 cookie max-age（活跃用户与 DB 滑动续期对齐）＋恢复落地当轮生效＋改密清 _remember_token＋应用层 15+6 测试锚（test_session_restore.py / test_session_db.py）
 | CSRF | 【可接受】 | Streamlit websocket 协议自带 token；无自建 REST 写面 |
 | API key 存储 | 【挂账·权衡项】 | llm_providers.api_key 明文入库（批次 11 管理决策：单机研究工具）；多人共库部署前应改加密列（Fernet＋.env 主密钥） |
 
