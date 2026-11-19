@@ -1,5 +1,23 @@
 # 更新日志
 
+## 2026-11-20 · 批次 76：hcd 全量复审修复（数据层 + 页面侧，P1×1 P2×9）
+
+- **partial 通道纪律**（H1/H4/H5）：save_coding partial 补类型闸（bool 借 True==1 过域闸会把 JSON true 落版本快照——与全量通道同一 isinstance 纪律）；note 三态口径（payload 带 note 键=显式表态：None=清空（页面清空输入框此前无法删除备注）、字符串=覆盖；不带键=保留旧值——输入框预填旧值故未动=原串重写行为不变）；**partial 合并语义补齐 5 条沙箱回归锚**（batch71 声称的测试此前全域不存在——合并保留原值/快照落合并全貌/空 features 拒/未知码域外值拒/bool 拒/note 三态）
+- **进度口径修正**（H6）：get_coded_sense_ids 只计保留义位（先标后剔不清编码，② 曾可显示「已标 291/290」越界；②清单/AI 对照两调用点同享）
+- **演示锁定闸**（H7）：演示种子流程锁定簇前先验 α 达标（set_hcd_cluster_locked 契约「页面层先校验 batch_has_passed」此前被绕过——⑤ 只消费 locked 标志，绕闸即 G3 失守）；flash 文案未达标注明「簇未锁定」
+- **哑变量写入裁定**（H3）：全组从未自编码且未勾选 → 不写入（此前恒写 0——双人各自未判的 0 对 0 虚增逐特征 α、污染达标基线，且与 caption「未标注的项不写入」相悖）；组内曾自编码 → 未勾=显式裁定 0 可纠偏；纯函数 _dummy_write_value + 3 测试锚
+- **⑦ bundle 信号补全**（H2/A4）：sig 六→八分量——编码指纹只覆盖 (id, features)，①甄别判定/元数据翻转（updated_at ON UPDATE 必变）与 ④成员级写路径（merge/split/reassign/锁 toggle 改逐行 size 与归属）此前 ttl=30s 窗口内导出可陈旧；新增 hcd_db.senses_state_fingerprint + hcd_cluster.state_fingerprint（行级 (id,no,size,locked)+(cluster_id,sense_id) 全序 sha256），沙箱锚验证翻转/锁 toggle 当轮可感知
+- **get_pool_stats 三维种数据锚**（H8）+ 构成 caption 口径补全（H10：按「义位×落码者」对计数、一义位可多类并存、合计≠去重义位数）+ 清理残留三处（H9：重复横幅注释/docstring 三步→七步/hcd_db「6 条 CREATE」→9）
+- 全量 **3333 passed / 0 failed**（+27：partial 5 + 指纹 2 + 进度 1 + 三维 1 + 哑变量 3 + 认证链 15）
+
+## 2026-11-20 · 批次 75：认证链全量复审修复（A1 P2-1 实修 + A3 双态 + A2 应用层锚，P1×1 P2×2）
+
+- **A1（复审实锤「宣称已修、实际未落码」）**：batch72/73 均声称「P2-1 恢复提前到 _page 捕获前」但 main() 从未改动——恢复落地三分支写 session_state 后本轮分派仍用旧局部值，落地页要等下一次交互才生效（flash 却当轮弹出，言行矛盾）。实修：_pop_pending_cookie_effects/_restore_session_from_cookie 移到 _page 捕获**之前**，落地当轮生效；main() 源码序哨兵防复发（inspect.getsource 断言 restore 调用先于捕获）
+- **A3**：恢复失败闩锁此前把 MySQL 瞬时故障与无效 token 混为一谈——库抖一次即对本连接永久放弃自动登录 + 留「盗用重放」口径的误导审计。新增 session_db.resolve_session_checked 双态 (user_id|None, db_ok)：db_ok=False 静默跳过本轮（不落闩不审计，下一轮重试）；仅「确认无效」走 P1-2 审计+P1-1 闩锁。既有 resolve_session 语义不变（旧调用方 fail-open 兜底）
+- **A2（P1：应用层零测试锚）**：新 tests/test_session_restore.py 15 用例全 monkeypatch 零库依赖——恢复链六分支（在场跳过/登出 flash 跳过/闩锁跳过/无 cookie/成功四件套+落地页/无效审计闩锁/停用 revoke+uid 审计/**库不可用不落闩不审计**）+ pending cookie 效果消费（write 参数透传/clear/写先于清）+ main() 时序哨兵 + cookie 桥 JS 模板（token 逐字内嵌/max-age/SameSite=Lax/clear 恒 max-age=0/iframe 高 1）
+- 复审无发现维度：闩锁键会话级隔离/改密三件套齐/登出双清全封死/cookie 桥无通道混淆/滑动续期 SQL 侧原子防 TOCTOU；另核 batch72 宣称的 P2-3/P2-5 确已落码，唯 P2-1 缺失
+- 全量 **3333 passed / 0 failed**（本批 +15）
+
 ## 2026-11-20 · 批次 74：平台页契约测试锚 + 死代码清理
 
 - **页面级横切契约回归锚**（新 tests/test_hcd_platform_page.py，9 用例）：`_gate` 四路径（通过返回原 actor 供落审计/未登录 actor=None 直接拒绝不读会话兜底/角色不符转 st.error 返 None/空 allowed fail-closed 透传）＋`_matrix_fingerprint` 指纹契约（确定性 16 hex/取值敏感/成员序敏感为现行契约——缓存键防「内容变键没变」，成员序由上游 load_hcd_matrix 排序兜底，改序不敏感须显式改契约/features=None 与空 dict 同指纹）

@@ -129,6 +129,47 @@ def resolve_session(token: str, sliding: bool = True) -> Optional[int]:
         return None
 
 
+def resolve_session_checked(token: str, sliding: bool = True) -> "tuple[Optional[int], bool]":
+    """resolve_session 的双态版：(user_id|None, db_ok)。
+
+    区分「确认无效」（None, db_ok=True）与「库不可用」（None, db_ok=False）
+    ——batch75 A3：恢复链此前把 MySQL 瞬时故障也当无效 token 处理，一次抖动
+    即落死闩 + 留「盗用重放」口径的误导审计；db_ok=False 时调用方应静默跳过
+    本轮（下一轮重试），不落闩不审计。既有 resolve_session 语义不变（旧调用
+    方继续把库故障视作无效，fail-open 兜底）。
+
+    查询/滑动续期与 resolve_session 逐字同源（P1-1 SQL 时钟单一事实源），
+    仅异常分类不同： OperationalError 等 → (None, False)。
+    """
+    if not token:
+        return None, True
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT user_id, expires_at FROM user_sessions
+                   WHERE token_hash = %s
+                     AND expires_at > NOW() AND revoked_at IS NULL""",
+                (_hash_token(token),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None, True
+            if sliding:
+                remaining = row["expires_at"] - datetime.now()
+                if remaining < timedelta(days=SESSION_TTL_DAYS // 2):
+                    cursor.execute(
+                        """UPDATE user_sessions
+                           SET expires_at = DATE_ADD(NOW(), INTERVAL %s DAY)
+                           WHERE token_hash = %s
+                             AND revoked_at IS NULL AND expires_at > NOW()""",
+                        (SESSION_TTL_DAYS, _hash_token(token)),
+                    )
+            return int(row["user_id"]), True
+    except Exception as e:
+        logger.debug(f"resolve_session_checked failed: {e}")
+        return None, False
+
+
 def revoke_session(token: str) -> bool:
     """撤销单条会话（登出；token 已失效也安全返回 True——幂等双清口径）。"""
     if not token:

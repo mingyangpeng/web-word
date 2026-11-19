@@ -283,8 +283,13 @@ def _restore_session_from_cookie() -> None:
     token = _read_session_cookie()
     if not token:
         return
-    user_id = session_db.resolve_session(token)
-    if not user_id:
+    # batch75 A3：双态解析——库不可用（db_ok=False）静默跳过本轮，不落闩
+    # 不审计（下一轮重试；此前 MySQL 抖动一次即被当无效 token 落死闩+留
+    # 「盗用重放」口径的误导审计）；仅「确认无效」才走 P1-2 审计 + P1-1 闩锁
+    user_id, db_ok = session_db.resolve_session_checked(token)
+    if not db_ok:
+        return
+    if user_id is None:
         # P1-2 审计：无效/过期/被撤销 token 的恢复尝试留痕（盗用重放可见）；
         # P1-1 闩锁：落失败闩——否则本连接每轮交互重放 resolve+审计洪水
         from src.users_db import _audit_login
@@ -4544,21 +4549,25 @@ def main():
     角色门在各页渲染入口再判一次（纵深防御）。
     _page 在 render_sidebar 之前取值：侧边栏可能因角色可见性把残留页重置回
     search（只影响下一次运行），本次运行仍按用户请求的页分派并给出权限提示。
+    batch75 P2-1 实修：_page 捕获移到 cookie 效果消费/恢复链**之后**——恢复
+    落地三分支写 session_state["page"]（_landing_page_for），捕获后移使本轮
+    分派即用恢复出的落地页（此前捕获在前，落地页要等下一次交互才生效——
+    batch72/73 曾宣称已修、实际未动本函数，A1 复审实锤）。
     旧键重定向（批次 8）：_page == "category" 就地置 "cluster" —— 页面合并后
     旧书签/残留会话重定向一次不断链；置于 render_sidebar 之前，本次运行即按
     重定向后的 page 分派（按钮式侧边栏由 on_click 回调写 session_state["page"]，
     RV25-4 注释口径随实现更新），cluster 不可见的会话（未登录）由侧边栏残留页
     回退兜回 search，本次运行照常走 cluster 分支给出「请先登录」提示。
     """
-    _page = st.session_state.get("page")
-    if _page == "category":
-        _page = "cluster"
-        st.session_state["page"] = "cluster"
     # batch64「记住我」：先消费待处理 cookie 效果（登录写/登出清），再按
     # cookie 恢复登录态（新会话/user 缺席时）——恢复须先于 render_sidebar，
     # 侧边栏登录区与 _refresh_session_user 当轮即见恢复出的会话。
     _pop_pending_cookie_effects()
     _restore_session_from_cookie()
+    _page = st.session_state.get("page")
+    if _page == "category":
+        _page = "cluster"
+        st.session_state["page"] = "cluster"
     render_sidebar()
     # R1-6 全清配套的一次性登出提示（_logout 落旗标，这里 pop 即消费）：
     # 全清后不再有「残留受保护页」供登录门拦截提示，退出即显式提示会话
