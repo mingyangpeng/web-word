@@ -189,6 +189,31 @@ class TestHcdDbIntegration:
         assert hcd_db.get_pool_stats() == {"total": 0, "kept": 0, "rejected": 0,
                                            "coded": 0}
 
+    def test_reject_reason_width_migration(self, hcd_sandbox):
+        """reject_reason 32→128 迁移（手写自定义原因可能超出 32 字）。"""
+        hcd_db.ensure_hcd_tables()
+        long_reason = "非常规表述剔除原因：" + "x" * 100  # 100+ 字
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义",
+                                     status="剔除")])
+        hcd_db.upsert_senses([{**_sense("walk", "1", "步行义"),
+                               "reject_reason": None}])
+        rows = hcd_db.list_senses()
+        sid = int(rows[0]["id"])
+        hcd_db.update_sense_judgment(sid, "剔除", long_reason)
+        with db.get_db_cursor() as cur:
+            cur.execute("SELECT reject_reason FROM hcd_senses WHERE id=%s",
+                        (sid,))
+            stored = cur.fetchone()["reject_reason"]
+        assert stored == long_reason, "128 宽度下长手写原因完整落库"
+        with db.get_db_cursor() as cur:
+            cur.execute(
+                """SELECT CHARACTER_MAXIMUM_LENGTH AS len
+                   FROM information_schema.columns
+                   WHERE table_schema = DATABASE()
+                     AND table_name = 'hcd_senses'
+                     AND column_name = 'reject_reason'""")
+            assert int(cur.fetchone()["len"]) >= 128
+
     def test_upsert_senses_insert_then_metadata_only(self, hcd_sandbox):
         hcd_db.ensure_hcd_tables()
         senses = [_sense("walk", "1", "步行义"), _sense("flee", "1", "逃离义"),

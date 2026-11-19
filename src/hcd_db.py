@@ -222,7 +222,7 @@ HCD_TABLES_SQL = [
         definition TEXT NULL COMMENT 'OALD10 释义',
         example TEXT NULL COMMENT 'OALD10 典型例句',
         status VARCHAR(8) NOT NULL DEFAULT '保留' COMMENT '保留 / 剔除',
-        reject_reason VARCHAR(32) NULL COMMENT '剔除原因类型（仅剔除行）',
+        reject_reason VARCHAR(128) NULL COMMENT '剔除原因类型（五类勾选或手写自定义，仅剔除行）',
         membership VARCHAR(16) NULL COMMENT '原型成员 / 边界成员（编码表列）',
         membership_note VARCHAR(255) NULL COMMENT '原型/边界括号内说明',
         dual_evidence_note VARCHAR(500) NULL COMMENT '双证据备注（OALD 与语料分歧）',
@@ -370,11 +370,25 @@ def ensure_hcd_tables() -> bool:
         with get_db_cursor() as cursor:
             for sql in HCD_TABLES_SQL:
                 cursor.execute(sql)
+            _migrate_reject_reason_width(cursor)
         _TABLES_ENSURED = True
         return True
     except Exception as e:
         logger.error(f"ensure_hcd_tables failed: {e}")
         return False
+
+
+def _migrate_reject_reason_width(cursor) -> None:
+    """存量库 reject_reason 32→128（手写自定义原因可能超出 32 字；幂等）。"""
+    cursor.execute(
+        """SELECT CHARACTER_MAXIMUM_LENGTH AS len FROM information_schema.columns
+           WHERE table_schema = DATABASE() AND table_name = 'hcd_senses'
+             AND column_name = 'reject_reason'""")
+    row = cursor.fetchone()
+    if row and int(row["len"] or 0) < 128:
+        cursor.execute(
+            "ALTER TABLE hcd_senses MODIFY reject_reason VARCHAR(128) NULL")
+        logger.info("hcd_senses.reject_reason 迁移 32→128（手写自定义原因）")
 
 
 def register_tables() -> None:

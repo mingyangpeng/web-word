@@ -345,7 +345,8 @@ def _render_screening_workbench(roles: set) -> None:
         "义位标签": r["sense_label"],
         "释义": (r["definition"] or "")[:_SCREENING_DEF_MAX],
         "状态": r["status"],
-        "剔除原因": r["reject_reason"] or "",
+        "剔除原因（勾选）": r["reject_reason"] or "",
+        "剔除原因（手写）": "",
     } for r in rows])
     status_opts = ["保留", "剔除"]
     reason_opts = list(hcd_db.HCD_REJECT_REASONS)
@@ -358,7 +359,10 @@ def _render_screening_workbench(roles: set) -> None:
         "释义": st.column_config.TextColumn(disabled=True),
         "状态": st.column_config.SelectboxColumn(options=status_opts,
                                                  required=True),
-        "剔除原因": st.column_config.SelectboxColumn(options=reason_opts),
+        "剔除原因（勾选）": st.column_config.SelectboxColumn(
+            options=reason_opts),
+        "剔除原因（手写）": st.column_config.TextColumn(
+            help="自定义原因——填写则优先于勾选值（五类之外的表述）"),
     }
 
     if not can_edit:
@@ -378,11 +382,15 @@ def _render_screening_workbench(roles: set) -> None:
     for _, row in edited.iterrows():
         orig = next(r for r in rows if r["id"] == int(row["id"]))
         new_status = row["状态"]
-        new_reason = row["剔除原因"] or None
+        # 剔除原因双通道：手写非空 → 自定义原因优先；否则用勾选值
+        handwritten = (str(row["剔除原因（手写）"]).strip()
+                       if "剔除原因（手写）" in edited.columns else "")
+        new_reason = handwritten[:128] or row["剔除原因（勾选）"] or None
         # 需求口径：标记剔除须写剔除原因类型（保留行原因恒空）
         if new_status == "剔除" and not new_reason:
             reject_missing_reason += 1
-        if new_status != orig["status"] or new_reason != (orig["reject_reason"] or None):
+        if (new_status != orig["status"]
+                or new_reason != (orig["reject_reason"] or None)):
             changed.append((int(row["id"]), new_status, new_reason))
     if reject_missing_reason:
         st.warning(_t(
@@ -390,8 +398,9 @@ def _render_screening_workbench(roles: set) -> None:
             "{n} row(s) set to rejected without a reason — pick one to save.",
         ).format(n=reject_missing_reason))
     st.caption(_t(
-        "修改「状态 / 剔除原因」列后点保存；{n} 处待保存。",
-        "Edit Status / Reason columns then save; {n} pending change(s).",
+        "剔除原因支持两种方式：五类下拉勾选，或「手写」自定义表述（填写则"
+        "优先）；{n} 处待保存。",
+        "Pick a standard reason or type a custom one; {n} pending change(s).",
     ).format(n=len(changed)))
     # 完整信息卡：编辑器列宽有限，选中义位看全字段（释义/例句不截断）
     view_id = st.selectbox(_t("查看义位完整信息", "Inspect sense"),
