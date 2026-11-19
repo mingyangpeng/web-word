@@ -30,7 +30,7 @@ from openpyxl import load_workbook  # noqa: E402
 
 from src import mysql_db  # noqa: E402
 
-WL_XLSX = ROOT / "docs" / "词表义项清单.xlsx"
+WL_XLSX = ROOT / "docs" / "research" / "tables" / "词表义项清单.xlsx"
 
 
 def _find_dir(*candidates):

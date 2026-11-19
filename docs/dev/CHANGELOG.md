@@ -37,6 +37,7 @@
 - **hcd P2×7**：clear_demo_data 补版本快照删除/修订历史键名修正（edited_by_name）/两处 _t 空 en 参数复发/sense_row 判空/锁定写失败提示/拆出成员 tier 快照置空（随守卫重设计）/users_db 形状纪律
 - **交互走查实证**（rev_test 账号 IAB）：②逐项点击 18 项编码→保存→DB 落库+版本快照 ✓③重跑 α flash「overall=0.759975 达标」✓④保存运行 flash「运行 #2 已保存（k=5，5 簇）」✓⑤⑦ 渲染实证 ✓；**cookie 恢复链实战复验**：浏览器 ws 断连掉会话后重载自动恢复登录（无需重登）
 - 全量 **3284 passed / 0 failed**（+4：锁定冻结×1/cophenetic 回归锚×1/遮蔽优先级×1/复现 bundle×1）
+- **用户报障修复：容器日志 FileNotFoundError /app/docs/词表义项清单.xlsx**——entrypoint 链 update_domain_family_data.py 每次容器启动失败（非阻断但域系增强从未在容器生效）。根因：脚本路径引用 docs/ 根，而词表/域系初判表实际都在 docs/research/tables/（env_doctor 登记的规范位置）。修复三处路径（update_domain_family_data / load_domain_family ×2）并宿主实测：例句 1176 行写入（覆盖 336 义位）、domain_family_senses 352 行重灌 ✓；8501 容器下次重启起 entrypoint 链全绿
 
 ## 2026-11-19 · 批次 68：演示数据一键生成——人工编码完成前 ③④⑤⑦ 全链可看可验收（浏览器实证）＋px.scatter 参数修复
 

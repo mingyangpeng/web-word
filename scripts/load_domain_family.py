@@ -23,8 +23,8 @@ from openpyxl import load_workbook  # noqa: E402
 
 from src import mysql_db  # noqa: E402
 
-XLSX = ROOT / "docs" / "域系初判表v0.2.xlsx"
-WL_XLSX = ROOT / "docs" / "词表义项清单.xlsx"  # 中英对照义位页（中文释义/例句/翻译来源）
+XLSX = ROOT / "docs" / "research" / "tables" / "域系初判表v0.2.xlsx"
+WL_XLSX = ROOT / "docs" / "research" / "tables" / "词表义项清单.xlsx"  # 中英对照义位页（中文释义/例句/翻译来源）
 
 
 def _load_cn_index():
