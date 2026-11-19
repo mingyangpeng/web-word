@@ -185,8 +185,9 @@ class TestHcdDbIntegration:
     def test_ensure_tables_idempotent(self, hcd_sandbox):
         assert hcd_db.ensure_hcd_tables() is True
         assert hcd_db.ensure_hcd_tables() is True  # 幂等
-        assert hcd_db.get_pool_stats() == {"total": 0, "kept": 0, "rejected": 0,
-                                           "coded": 0}
+        assert hcd_db.get_pool_stats() == {
+            "total": 0, "kept": 0, "rejected": 0, "coded": 0,
+            "coded_real": 0, "coded_ai": 0, "coded_demo": 0}
 
     def test_reject_reason_width_migration(self, hcd_sandbox):
         """reject_reason 32→128 迁移（手写自定义原因可能超出 32 字）。"""
@@ -412,8 +413,9 @@ class TestFailOpen:
 
     def test_reads_fail_open(self, monkeypatch):
         self._kill_db(monkeypatch)
-        assert hcd_db.get_pool_stats() == {"total": 0, "kept": 0, "rejected": 0,
-                                           "coded": 0}
+        assert hcd_db.get_pool_stats() == {
+            "total": 0, "kept": 0, "rejected": 0, "coded": 0,
+            "coded_real": 0, "coded_ai": 0, "coded_demo": 0}
         assert hcd_db.list_senses() == []
         assert hcd_db.get_sense(1) is None
         assert hcd_db.get_senses_by_ids([1, 2]) == []

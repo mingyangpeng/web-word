@@ -2126,10 +2126,13 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
         "③α 信度报告与抽样清单 ④Gower 矩阵/聚类输出/谱系树数据 "
         "⑤子簇成员与典型性 ⑥图式与释义模板样例。", "Replication package."))
     coded = hcd_db.count_coded_senses(coder_id) if coder_id else 0
+    cluster_runs = hcd_cluster.list_hcd_cluster_runs()
     sig = "|".join((
         str(coded),
-        str(len(hcd_cluster.list_hcd_cluster_runs())),
+        str(len(cluster_runs)),
+        str(max((int(r["id"]) for r in cluster_runs), default=0)),
         str(len(hcd_db.list_iaa_batches())),
+        str(hcd_db.count_iaa_runs()),  # P2-2：α 运行增删也失效 bundle
         _matrix_content_fingerprint(coder_id) if coder_id else "0",
     ))
     try:

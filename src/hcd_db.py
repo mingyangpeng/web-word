@@ -494,9 +494,26 @@ def upsert_senses(senses: List[Dict[str, Any]],
         return None  # fail-open：调用方按 None 报错，与 record_import_batch 同口径
 
 
+def count_iaa_runs() -> int:
+    """全部信度运行条数（⑦ bundle 缓存失效信号；失败 0）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) AS n FROM hcd_iaa_runs")
+            return int(cursor.fetchone()["n"] or 0)
+    except Exception as e:
+        logger.debug(f"count_iaa_runs failed: {e}")
+        return 0
+
+
 def get_pool_stats() -> Dict[str, int]:
-    """义位池统计（页面 metrics 行；数据库不可用全 0 降级）。"""
-    stats = {"total": 0, "kept": 0, "rejected": 0, "coded": 0}
+    """义位池统计（页面 metrics 行；数据库不可用全 0 降级）。
+
+    coded 拆三维（batch72 P2-7：演示/AI 编码不该混入真实进度）：
+      coded_real = 真实账号（id>0）/ coded_ai = AI 初始标注（-3）/
+      coded_demo = 演示（-1/-2）；coded = 三者合计（向后兼容键）。
+    """
+    stats = {"total": 0, "kept": 0, "rejected": 0, "coded": 0,
+             "coded_real": 0, "coded_ai": 0, "coded_demo": 0}
     try:
         with get_db_cursor() as cursor:
             cursor.execute(
@@ -508,8 +525,19 @@ def get_pool_stats() -> Dict[str, int]:
                 elif row["status"] == "剔除":
                     stats["rejected"] = int(row["n"])
             cursor.execute(
-                """SELECT COUNT(DISTINCT sense_id) AS n FROM hcd_feature_codings""")
-            stats["coded"] = int(cursor.fetchone()["n"] or 0)
+                """SELECT
+                     SUM(CASE WHEN coder_id > 0 THEN 1 ELSE 0 END) AS real_n,
+                     SUM(CASE WHEN coder_id = -3 THEN 1 ELSE 0 END) AS ai_n,
+                     SUM(CASE WHEN coder_id IN (-1, -2) THEN 1 ELSE 0 END) AS demo_n,
+                     COUNT(DISTINCT sense_id) AS total_n
+                   FROM
+                     (SELECT DISTINCT sense_id, coder_id
+                      FROM hcd_feature_codings) t""")
+            row = cursor.fetchone()
+            stats["coded_real"] = int(row["real_n"] or 0)
+            stats["coded_ai"] = int(row["ai_n"] or 0)
+            stats["coded_demo"] = int(row["demo_n"] or 0)
+            stats["coded"] = int(row["total_n"] or 0)
         return stats
     except Exception as e:
         logger.debug(f"get_pool_stats failed: {e}")

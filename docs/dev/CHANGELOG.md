@@ -8,7 +8,8 @@
 - **A1/A2/A3 独立单选＋none**（需求「三列每一项都是独立单选…添加一个 none 选项」）：HCD_FEATURES A 组 dummy→三个独立 value 特征（A1 终点NP强制/A2 路径必须PP实现/A3 Figure严格约束，各 0/1 取值域＋独立手册文案），radio 渲染（全部 value radio 含「— 未标注」）；HCD_CODES 18 项顺序不变、15 项聚类口径不变；哑变量仅剩 M1/M3
 - 测试：test_hcd_ai 7 用例（mock LLM 客户端不触网：prompt 组装/围栏 JSON 解析/域外丢弃/三失败路径 fail-open）＋test_hcd_db 修订（A 组 value 化断言）＋部分保存合并（沙箱）
 - **② 已标注/未标注清单**（用户反馈：列出已标/未标义位方便查看）：tab② 顶部 expander——按所选标注人列出全部保留义位的 ✅已标注/⬜未标注 状态 + 「AI 初始标注」有无（人工审核工作流进度一目了然），radio 过滤（全部/仅已标/仅未标）；「标注人」选择器从义位表单上提到工作台顶层（进度/清单/表单统一按所选标注人，代录 editor+ 校验随迁）
-- 全量 **3297 passed / 0 failed**（持平——清单为展示件，逻辑复用已测 get_coded_sense_ids）
+- **终审 P2 收尾**：①「已有人落码」指标拆三维（真实/AI 初始/演示，caption 分列展示——演示数据不再混入真实进度）＋get_pool_stats 三维统计＋fail-open 测试同步；②恢复成功即重写 cookie max-age（活跃用户浏览器 cookie 与 DB 滑动续期对齐——不再 30 天硬过期登出，P2-5）；③「登出其他设备」文案注明对方刷新后生效（P2-6）；④改密清 _remember_token 死值（P2-3）；⑤bundle 信号扩充（α 运行计数/最大运行 id——merge/split/锁 toggle 在 ttl 窗口内也失效缓存，P2-2）；⑥恢复失败闩锁修正（restore 先于 _page 捕获——当轮即回上次位置，P2-1 随 batch70 落地）
+- 全量 **3297 passed / 0 failed**（持平——batch73 为终审 P2 收尾，指标拆分无新测试面；fail-open 期望键同步）
 
 ## 2026-11-19 · 批次 70：实例重启加载修复＋batch69 修复实证＋体验/性能收尾
 
