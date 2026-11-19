@@ -801,7 +801,7 @@ def _render_my_tasks(me: Dict[str, Any]) -> None:
             "分派人ID": r.get("assigned_by"),
             "分派时间": str(r.get("created_at") or ""),
         })
-    st.dataframe(table_rows, use_container_width=True, hide_index=True)
+    st.dataframe(table_rows, width='stretch', hide_index=True)
     st.caption(
         "任务列表为只读：标注与提交请在「语义建模 → 标注任务」页完成"
         "（本页不提供提交入口，避免双入口状态口径分裂）。"
@@ -1125,7 +1125,7 @@ def _render_metrics_tab() -> None:
             "采纳率": _fmt_rate(s.get("adoption_rate")),
             "平均不确定度": _fmt_uncertainty(s.get("avg_uncertainty")),
         })
-    st.dataframe(drill_rows, use_container_width=True, hide_index=True)
+    st.dataframe(drill_rows, width='stretch', hide_index=True)
     st.caption(
         "平均不确定度按该工序全部提案（含已裁决）平均 —— 度量信号本身的质量；"
         "「—」＝该工序暂无带不确定度的提案。"

@@ -568,7 +568,7 @@ def _render_examples_tab(me: Dict[str, Any]) -> None:
                 key="lex_ex_add_order",
             )
             submitted = st.form_submit_button(_t("新增例证", "Add Example"),
-                                              use_container_width=True)
+                                              width='stretch')
         if submitted:
             eid = add_example(
                 sense_ref, content, source=source, caption=caption,
@@ -624,7 +624,7 @@ def _render_examples_tab(me: Dict[str, Any]) -> None:
                         key="lex_ex_edit_order",
                     )
                     if st.form_submit_button(_t("保存修改", "Save Changes"),
-                                             use_container_width=True):
+                                             width='stretch'):
                         if update_example(
                             eid, content=new_content, source=new_source,
                             caption=new_caption, sort_order=int(new_order),
@@ -824,7 +824,7 @@ def _render_translations_tab(me: Dict[str, Any]) -> None:
             help="无对应时用中文释义直译该义位（装配侧 none 态渲染此列）。",
         )
         submitted = st.form_submit_button(_t("定稿", "Finalize"),
-                                          use_container_width=True)
+                                          width='stretch')
     if not submitted:
         return
     error = _translation_missing(state, equivalent, note, paraphrase)

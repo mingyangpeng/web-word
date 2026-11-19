@@ -820,7 +820,7 @@ def _per_feature_chart(per_feature: dict) -> None:
         )
         import streamlit as st
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     except ImportError:
         import pandas as pd
         import streamlit as st
@@ -971,7 +971,7 @@ def render_reliability_page() -> None:
                 }
                 for name, v in per_feature.items()
             ],
-            use_container_width=True,
+            width='stretch',
             hide_index=True,
         )
 
@@ -983,7 +983,7 @@ def render_reliability_page() -> None:
     )
     if disagreements:
         rows = _build_disagreement_rows(disagreements)
-        st.dataframe(rows, use_container_width=True, hide_index=True)
+        st.dataframe(rows, width='stretch', hide_index=True)
     else:
         st.caption(_t("没有检测到分歧（各编码人对所有共同标注单元的取值一致，或重叠样本不足）。"))
 

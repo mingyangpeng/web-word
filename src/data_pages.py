@@ -750,7 +750,7 @@ def _render_preview(data: bytes, file_name: str) -> Optional[Tuple[int, List[str
     # 加粗段头双语：先取译串再进 f-string 插值（zh 态逐字不变）
     column_list_label = _t("**列名清单：**", "**Column list:**")
     st.markdown(f"{column_list_label} {column_names}", unsafe_allow_html=True)
-    st.dataframe(protected, use_container_width=True)
+    st.dataframe(protected, width='stretch')
     if n_protected > 0:
         st.caption(
             f"预览中 {n_protected} 个单元格命中 CSV 公式注入防护（= + - @ 制表符/"
@@ -824,7 +824,7 @@ def _render_dry_run_tables(plan: Dict[str, Any], preview: List[Dict[str, Any]]) 
             pd.DataFrame([
                 {"行号": r["row_index"] + 1, "拒绝原因": r["reason"]} for r in rejected
             ]),
-            use_container_width=True,
+            width='stretch',
         )
     if preview:
         preview_rows: List[Dict[str, Any]] = []
@@ -854,7 +854,7 @@ def _render_dry_run_tables(plan: Dict[str, Any], preview: List[Dict[str, Any]]) 
                 })
         st.markdown(_t("**变更 diff（执行写入将发生的确切变更）**",
                        "**Change diff (exact changes the write execution will apply)**"))
-        st.dataframe(pd.DataFrame(preview_rows), use_container_width=True)
+        st.dataframe(pd.DataFrame(preview_rows), width='stretch')
     st.caption(
         "干跑（run_import 默认 dry_run=True）只读不写库：以上是「执行写入」将发生的"
         "确切变更；新增词目行的 semantic_table 为空对象结构占位，cluster_id 置 NULL。"
@@ -984,7 +984,7 @@ def _render_register_step(user: Dict[str, Any], file_name: str, sha: str,
                             {"行号": r["row_index"] + 1, "拒绝原因": r["reason"]}
                             for r in result["rejected"]
                         ]),
-                        use_container_width=True,
+                        width='stretch',
                     )
                 if finish_batch(bid, result["rows_total"], result["rows_ok"],
                                 result["rows_rejected"]):
@@ -1077,7 +1077,7 @@ def _render_batch_list() -> None:
         }
         for b in batches
     ]
-    st.dataframe(pd.DataFrame(table_rows), use_container_width=True)
+    st.dataframe(pd.DataFrame(table_rows), width='stretch')
 
     finished = [b for b in batches if str(b.get("status")) == "finished"]
     if not finished:

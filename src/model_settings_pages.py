@@ -615,7 +615,7 @@ def _render_provider_list(providers: List[Dict[str, Any]]) -> int:
         st.info(_t("尚无供应商：点下方「＋ 添加供应商」录入第一家。"))
 
     if st.button(_t("＋ 添加供应商", "＋ Add Provider"), key="llm_add_provider",
-                 use_container_width=True, type="primary"):
+                 width='stretch', type="primary"):
         st.session_state[_CREATING_KEY] = True
         st.session_state[_EDIT_MARKER] = None  # 强制编辑缓冲对「新建」重新同步
     return selected_pid
@@ -686,7 +686,7 @@ def _render_models_block() -> None:
     with btn_col:
         st.markdown("")  # 与输入框底部对齐的占位
         st.button(_t("＋ 添加模型", "＋ Add Model"), key="llm_add_model",
-                  use_container_width=True, on_click=_on_add_model)
+                  width='stretch', on_click=_on_add_model)
     msg = st.session_state.pop("llm_add_model_msg", None)
     if isinstance(msg, (tuple, list)) and len(msg) == 2:
         kind, text = msg
@@ -864,15 +864,15 @@ def _render_edit_panel(selected_pid: int, providers: List[Dict[str, Any]],
     save_col, del_col, test_col = st.columns(3)
     with save_col:
         if st.button(_t("💾 保存", "💾 Save"), key="llm_save", type="primary",
-                     use_container_width=True):
+                     width='stretch'):
             _handle_save(selected_pid, creating, provider, me)
     with del_col:
         st.checkbox(_t("我确认物理删除（不可恢复）", "I confirm physical deletion (irreversible)"), key="llm_confirm_delete")
-        if st.button(_t("🗑 删除", "🗑 Delete"), key="llm_delete", use_container_width=True):
+        if st.button(_t("🗑 删除", "🗑 Delete"), key="llm_delete", width='stretch'):
             _handle_delete(selected_pid, providers)
     with test_col:
         st.markdown("")  # 与保存按钮底部对齐的占位
-        if st.button(_t("🔌 测试连通", "🔌 Test Connection"), key="llm_test", use_container_width=True):
+        if st.button(_t("🔌 测试连通", "🔌 Test Connection"), key="llm_test", width='stretch'):
             _handle_test(selected_pid, creating)
 
     if creating:

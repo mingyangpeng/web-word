@@ -956,10 +956,10 @@ def _render_my_notes_section(sense_id: int) -> None:
             save_col, delete_col = st.columns(2)
             with save_col:
                 save_clicked = st.form_submit_button("💾 保存笔记",
-                                                     use_container_width=True)
+                                                     width='stretch')
             with delete_col:
                 delete_clicked = st.form_submit_button("🗑 删除笔记",
-                                                       use_container_width=True)
+                                                       width='stretch')
         if save_clicked:
             if user_context_db.upsert_note(sid, text):
                 ui_kit.flash("笔记已保存（私人，跨设备续接）。")

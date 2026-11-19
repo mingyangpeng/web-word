@@ -1496,7 +1496,7 @@ def _render_history_tab(me: Dict[str, Any]) -> None:
             "创建时间": _format_dt(v.get("created_at")),
             "更新时间": _format_dt(v.get("updated_at")),
         })
-    st.dataframe(table_rows, hide_index=True, use_container_width=True)
+    st.dataframe(table_rows, hide_index=True, width='stretch')
 
     st.markdown(_t("#### 版本链详情", "#### Version Chain Details"))
     can_resolve_base = _can_review(me)

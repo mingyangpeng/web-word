@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2026-11-20 · 批次 81：use_container_width 全量迁移 width='stretch'（自动轮巡视件）
+
+- 8502 运行日志被 Streamlit 弃用告警刷屏（use_container_width 将移除；109 处调用全部为 =True 变体）→ 机械迁移 108 处调用点（src/ 17 文件，1 处剩余为注释性散文）为 width='stretch'；迁移前逐控件核验 11 类（dataframe/form_submit_button/plotly_chart/button/data_editor/bar_chart/altair_chart 等）在 1.57 均已支持 width；flake8 src/ 全目录 84→84 条（零新增，sed 只缩短行）；浏览器渲染 + 新日志弃用告警 0 次实证
+- 全量 **3343 passed / 0 failed**（持平——纯参数迁移）
+
 ## 2026-11-20 · 批次 80：resolve_session_checked 沙箱锚（自动轮巡视件）
 
 - batch75 A3 新增的双态解析此前只被应用层测试 monkeypatch 打桩、无直接沙箱锚——补 6 用例：有效 token (id, True)／假·过期·已撤销 (None, True) 确认无效／空 token 不触库／库不可用 (None, False)（恢复链据此只对前者落闩+审计，后者静默跳轮重试）／滑动续期与 resolve_session 同源顺延

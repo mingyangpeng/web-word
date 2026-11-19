@@ -1704,7 +1704,7 @@ def _render_style_check_trend(category: str) -> None:
     chart = alt.Chart(df.reset_index()).mark_line(point=True).encode(
         x="created_at:T", y=alt.Y("通过率:Q", scale=alt.Scale(domain=[0, 1])),
     )
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width='stretch')
 
 
 def _style_check_run_clicked(category: str, me: Dict[str, Any]) -> None:
@@ -1951,7 +1951,7 @@ def _render_add_member_form(project_id: int, me: Dict[str, Any]) -> None:
             format_func=_project_role_label,
             key="dict_admin_mem_add_role",
         )
-        submitted = st.form_submit_button(_t("入册 / 改授", "Add / Update Role"), use_container_width=True)
+        submitted = st.form_submit_button(_t("入册 / 改授", "Add / Update Role"), width='stretch')
     if not submitted:
         return
     uid = user_options[user_label]
@@ -1997,7 +1997,7 @@ def _render_remove_member_form(project_id: int, members: List[Dict[str, Any]],
         member_label = st.selectbox(
             _t("选择成员", "Select Member"), list(member_options.keys()), key="dict_admin_mem_remove_user",
         )
-        submitted = st.form_submit_button(_t("移出项目", "Remove from Project"), use_container_width=True)
+        submitted = st.form_submit_button(_t("移出项目", "Remove from Project"), width='stretch')
     if not submitted:
         return
     uid = member_options[member_label]
@@ -2151,7 +2151,7 @@ def _render_broadcast_section(project_id: int, me: Dict[str, Any],
             height=120,
             key=f"dict_admin_bc_body_{project_id}",
         )
-        submitted = st.form_submit_button(_t("📢 发布广播", "📢 Publish Broadcast"), use_container_width=True)
+        submitted = st.form_submit_button(_t("📢 发布广播", "📢 Publish Broadcast"), width='stretch')
     if not submitted:
         _render_broadcast_history(project_id)
         return
@@ -2214,7 +2214,7 @@ def _render_define_field_form(project_id: int, me: Dict[str, Any]) -> None:
         required = st.checkbox(_t("必填（表单侧强制，数据层不拒空值）",
                                   "Required (enforced on form side; data layer allows empty)"),
                                key="dict_admin_field_required")
-        submitted = st.form_submit_button(_t("定义字段", "Define Field"), use_container_width=True)
+        submitted = st.form_submit_button(_t("定义字段", "Define Field"), width='stretch')
     if not submitted:
         return
     clean_code = code.strip()
@@ -2292,7 +2292,7 @@ def _render_deprecate_field_form(fields: List[Dict[str, Any]]) -> None:
         field_label = st.selectbox(
             _t("选择在用字段", "Select Active Field"), list(field_options.keys()), key="dict_admin_cf_dep_field",
         )
-        submitted = st.form_submit_button(_t("弃用", "Deprecate"), use_container_width=True)
+        submitted = st.form_submit_button(_t("弃用", "Deprecate"), width='stretch')
     if not submitted:
         return
     fid = field_options[field_label]
@@ -2370,7 +2370,7 @@ def _render_write_value_form(fields: List[Dict[str, Any]], me: Dict[str, Any]) -
         field = field_options.get(field_label)
         if field is None:
             # 字段清单在两次渲染间变化（他人弃用等）：不让 KeyError 打崩页面
-            submitted = st.form_submit_button(_t("写入值", "Write Value"), use_container_width=True)
+            submitted = st.form_submit_button(_t("写入值", "Write Value"), width='stretch')
             if submitted:
                 st.error(_t("字段清单已变化，请重试。"))
             return
@@ -2415,7 +2415,7 @@ def _render_write_value_form(fields: List[Dict[str, Any]], me: Dict[str, Any]) -
             raw_value = st.text_input(_t("数值（如 3.5）", "Number (e.g. 3.5)"), key="dict_admin_val_num")
         else:
             raw_value = st.text_input(_t("文本值", "Text Value"), key="dict_admin_val_text")
-        submitted = st.form_submit_button(_t("写入值", "Write Value"), use_container_width=True)
+        submitted = st.form_submit_button(_t("写入值", "Write Value"), width='stretch')
     if not submitted:
         return
     field_name = str(field.get("name") or field.get("code") or "")
@@ -2589,7 +2589,7 @@ def _render_media_register_form(me: Dict[str, Any]) -> None:
             key="dict_admin_media_license",
             help="无许可的资产不入库（D⑥ 许可纪律同款硬约束）。",
         )
-        submitted = st.form_submit_button(_t("登记资产", "Register Asset"), use_container_width=True)
+        submitted = st.form_submit_button(_t("登记资产", "Register Asset"), width='stretch')
     if not submitted:
         return
     error = _media_register_error(file_path, kind, source, license_text)
@@ -2673,7 +2673,7 @@ def _render_media_upload_form(me: Dict[str, Any]) -> None:
             key="dict_admin_media_upload_license",
             help="无许可的资产不入库（D⑥ 许可纪律同款硬约束）。",
         )
-        submitted = st.form_submit_button(_t("校验并上传落盘", "Validate & Upload"), use_container_width=True)
+        submitted = st.form_submit_button(_t("校验并上传落盘", "Validate & Upload"), width='stretch')
     if not submitted:
         _render_media_bind_candidate()
         return
@@ -2812,7 +2812,7 @@ def _render_media_bind_form(assets: List[Dict[str, Any]],
             _t("图注 caption（例证媒体应含来源说明）",
                "Caption (example media should state its source)"), key=f"{key_prefix}_caption",
         )
-        submitted = st.form_submit_button(_t("绑定资产", "Bind Asset"), use_container_width=True)
+        submitted = st.form_submit_button(_t("绑定资产", "Bind Asset"), width='stretch')
     if not submitted:
         return
     asset_id = asset_options.get(asset_label, 0)
@@ -4280,7 +4280,7 @@ def _render_vocab_tab(me: Dict[str, Any]) -> None:
         add_text = st.text_area(_t("新增词条", "Words to Add"), key="vocab_add", height=100,
                                 placeholder="e.g.\ncome, go\nbecome")
         if st.button(_t("➕ 写入新增词", "➕ Write Added Words"), key="vocab_add_btn",
-                     use_container_width=True):
+                     width='stretch'):
             # R9 P2 移交修复：写路径调用点二次闸（同重建按钮口径）
             try:
                 guards.require_dict_admin()
@@ -4335,7 +4335,7 @@ def _render_vocab_tab(me: Dict[str, Any]) -> None:
         del_text = st.text_input(_t("删除词条", "Word to Remove"), key="vocab_del",
                                  placeholder="e.g. somebody")
         if st.button(_t("➖ 移除该词", "➖ Remove This Word"), key="vocab_del_btn",
-                     use_container_width=True):
+                     width='stretch'):
             # R9 P2 移交修复：写路径调用点二次闸（同增词/重建按钮口径）
             try:
                 guards.require_dict_admin()
@@ -4365,12 +4365,12 @@ def _render_vocab_tab(me: Dict[str, Any]) -> None:
                    f"**Browse Vocabulary** ({len(words)} words, alphabetical)"))
     st.dataframe(
         __import__("pandas").DataFrame({"词条": sorted(words, key=str.casefold)}),
-        use_container_width=True, height=420, hide_index=True,
+        width='stretch', height=420, hide_index=True,
     )
     st.download_button(_t("📥 下载词表 txt", "📥 Download Vocabulary (txt)"),
                        data=_VOCAB_PATH.read_text(encoding="utf-8"),
                        file_name="defining_vocab.txt", mime="text/plain",
-                       use_container_width=True)
+                       width='stretch')
 
 
 def render_dict_admin_page() -> None:

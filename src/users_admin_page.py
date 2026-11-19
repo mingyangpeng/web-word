@@ -344,7 +344,7 @@ def _render_change_role_form(users: List[Dict[str, Any]], me: Dict[str, Any]) ->
             list(ROLES),
             format_func=lambda r: f"{ROLE_LABELS.get(r, r)}（{r}）",
         )
-        submitted = st.form_submit_button(_t("保存角色", "Save Role"), use_container_width=True)
+        submitted = st.form_submit_button(_t("保存角色", "Save Role"), width='stretch')
     if not submitted:
         return
     uid = options[label]
@@ -392,7 +392,7 @@ def _render_toggle_active_form(users: List[Dict[str, Any]], me: Dict[str, Any]) 
         label = st.selectbox(_t("选择用户", "Select User"), list(options.keys()))
         # 选项值参与 action.startswith("启用") 值判定 —— 属值语义不译
         action = st.radio(_t("操作", "Action"), ("停用（禁止登录）", "启用（恢复登录）"), horizontal=True)
-        submitted = st.form_submit_button(_t("执行", "Execute"), use_container_width=True)
+        submitted = st.form_submit_button(_t("执行", "Execute"), width='stretch')
     if not submitted:
         return
     uid = options[label]
@@ -436,7 +436,7 @@ def _render_create_user_form(me: Dict[str, Any]) -> None:
             list(ROLES),
             format_func=lambda r: f"{ROLE_LABELS.get(r, r)}（{r}）",
         )
-        submitted = st.form_submit_button(_t("创建用户", "Create User"), use_container_width=True)
+        submitted = st.form_submit_button(_t("创建用户", "Create User"), width='stretch')
     if not submitted:
         return
     if not username.strip() or not password:
@@ -538,7 +538,7 @@ def _render_role_grant_panel(users: List[Dict[str, Any]], me: Dict[str, Any]) ->
             list(NEW_ROLES),
             format_func=lambda r: f"{ROLE_LABELS.get(r, r)}（{r}）",
         )
-        grant_submitted = st.form_submit_button(_t("授予角色", "Grant Role"), use_container_width=True)
+        grant_submitted = st.form_submit_button(_t("授予角色", "Grant Role"), width='stretch')
 
     revoke_submitted = False
     revoke_role_sel: Optional[str] = None
@@ -549,7 +549,7 @@ def _render_role_grant_panel(users: List[Dict[str, Any]], me: Dict[str, Any]) ->
                 current_roles,
                 format_func=lambda r: f"{ROLE_LABELS.get(r, r)}（{r}）",
             )
-            revoke_submitted = st.form_submit_button(_t("撤销角色", "Revoke Role"), use_container_width=True)
+            revoke_submitted = st.form_submit_button(_t("撤销角色", "Revoke Role"), width='stretch')
     else:
         st.caption(_t("该用户暂无可撤销的六角色（授予后可撤销）。"))
 
@@ -655,7 +655,7 @@ def _render_my_preferences() -> None:
                 key=f"my_prefs_input_{key}",
             )
         save_submitted = st.form_submit_button(_t("💾 保存预设键", "💾 Save Preset Keys"),
-                                               use_container_width=True)
+                                               width='stretch')
     if save_submitted:
         failed = [k for k, v in new_values.items()
                   if not user_context_db.upsert_profile(
@@ -679,7 +679,7 @@ def _render_my_preferences() -> None:
                                      key="my_prefs_custom_value")
         add_submitted = st.form_submit_button(_t("➕ 新增/覆盖自定义键",
                                                  "➕ Add/Overwrite Custom Key"),
-                                              use_container_width=True)
+                                              width='stretch')
     if add_submitted:
         clean_key = custom_key.strip()
         if not clean_key:
@@ -702,7 +702,7 @@ def _render_my_preferences() -> None:
             delete_key = st.selectbox(_t("选择要删除的偏好键", "Select Preference Key to Delete"), all_keys,
                                       key="my_prefs_delete_key")
             delete_submitted = st.form_submit_button(_t("🗑 删除所选键", "🗑 Delete Selected Key"),
-                                                     use_container_width=True)
+                                                     width='stretch')
         if delete_submitted:
             if user_context_db.delete_profile(delete_key):
                 ui_kit.flash(f"偏好键「{delete_key}」已删除。")
@@ -1118,7 +1118,7 @@ def _render_page_feature_switches(me: Dict[str, Any]) -> None:
         })
         _audit_df[_t("结果", "Result")] = _audit_df[_t("结果", "Result")].map(
             lambda v: _t("✅ 成功", "✅ success") if int(v or 0) == 1 else _t("⛔ 失败", "⛔ failed"))
-        st.dataframe(_audit_df, use_container_width=True, hide_index=True)
+        st.dataframe(_audit_df, width='stretch', hide_index=True)
     else:
         st.caption(_t("暂无审计记录。", "No audit records yet."))
 

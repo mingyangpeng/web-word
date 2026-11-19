@@ -241,7 +241,7 @@ def render_categories_tools_page() -> None:
                 "变更": f"{r.get('old_value')} → {r.get('new_value')}",
                 "操作人": r.get("actor_username") or r.get("actor_id") or "系统",
             } for r in audit_rows],
-            use_container_width=True, hide_index=True,
+            width='stretch', hide_index=True,
         )
 
 # ============================================

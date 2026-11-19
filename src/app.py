@@ -1034,7 +1034,7 @@ def render_card_header(card_key: str, title: str, icon: str) -> None:
     st.button(
         f"{icon} {title} {arrow}",
         key=f"card_toggle_{card_key}",
-        use_container_width=True,
+        width='stretch',
         on_click=_toggle_card,
         args=(card_key,),
     )
@@ -1338,7 +1338,7 @@ def render_example_library():
         for verb in EXAMPLE_VERBS.get(CATEGORY_MODE, []):
             st.button(
                 verb,
-                use_container_width=True,
+                width='stretch',
                 key=f"example_{verb}",
                 type="secondary",
                 on_click=select_example_verb,
@@ -1349,7 +1349,7 @@ def render_example_library():
         for verb in EXAMPLE_VERBS.get(CATEGORY_PATH, []):
             st.button(
                 verb,
-                use_container_width=True,
+                width='stretch',
                 key=f"example_{verb}",
                 type="secondary",
                 on_click=select_example_verb,
@@ -1360,7 +1360,7 @@ def render_example_library():
         for verb in EXAMPLE_VERBS.get(CATEGORY_MANNER, []):
             st.button(
                 verb,
-                use_container_width=True,
+                width='stretch',
                 key=f"example_{verb}",
                 type="secondary",
                 on_click=select_example_verb,
@@ -1995,7 +1995,7 @@ def _render_self_change_password_form(user: Dict[str, Any]) -> None:
                                      key="self_pw_new", max_chars=128)
         confirm_password = st.text_input("确认新密码", type="password",
                                          key="self_pw_again", max_chars=128)
-        submitted = st.form_submit_button(_t("修改密码"), use_container_width=True)
+        submitted = st.form_submit_button(_t("修改密码"), width='stretch')
     if not submitted:
         return
     username = str(user.get("username") or "")
@@ -2190,11 +2190,11 @@ def _render_login_section() -> None:
             unsafe_allow_html=True,
         )
         st.sidebar.button(_t("🚪 退出登录"), key="logout_button",
-                          use_container_width=True, on_click=_logout)
+                          width='stretch', on_click=_logout)
         # batch66：共享终端卫生——撤销其他设备的记住我会话（保留本机）
         # （内联 if 形态而非 on_click 回调：st.context 需在脚本运行期读 cookie）
         if st.sidebar.button(_t("🔒 登出其他设备"), key="revoke_other_button",
-                             use_container_width=True):
+                             width='stretch'):
             # except_token 取 session_state 权威值（快照读不到当次 token——
             # 否则会误撤本机活会话/保留死 token，P1-4）
             _token = (st.session_state.get("_remember_token")
@@ -2225,7 +2225,7 @@ def _render_login_section() -> None:
         # 请取消勾选并以「退出登录」收尾（R1-6 全清仍兜底）
         remember = st.checkbox(_t("记住登录（30 天）", "Remember me (30 days)"),
                                value=True, key="login_remember")
-        submitted = st.form_submit_button(_t("登录"), use_container_width=True)
+        submitted = st.form_submit_button(_t("登录"), width='stretch')
     if submitted:
         info = verify_login_full(username or "", password or "")
         if info:
@@ -2402,7 +2402,7 @@ def _render_sidebar_bookmarks() -> None:
         st.sidebar.button(
             label,
             key=f"sidebar_bm_{int(row.get('id') or 0)}",
-            use_container_width=True,
+            width='stretch',
             on_click=_sidebar_bookmark_jump_callback(
                 anchor_type, anchor_id, display_title),
         )
@@ -2411,7 +2411,7 @@ def _render_sidebar_bookmarks() -> None:
     st.sidebar.button(
         "全部书签 →",
         key="sidebar_bookmarks_all",
-        use_container_width=True,
+        width='stretch',
         on_click=lambda: st.session_state.update(page="users_admin"),
     )
 
@@ -2520,7 +2520,7 @@ def render_sidebar():
                     _t(page_label(key)),
                     key=f"nav_{key}",
                     type="primary" if selected else "secondary",
-                    use_container_width=True,
+                    width='stretch',
                     on_click=(lambda pk=key: st.session_state.update(page=pk)),
                 )
 
@@ -2631,7 +2631,7 @@ def render_sidebar():
             if st.sidebar.button(_t("生成并导出反馈 (CSV)", "Generate & Export Feedback (CSV)"),
                                  key="sidebar_feedback_export",
                                  disabled=not _export_allowed,
-                                 use_container_width=True):
+                                 width='stretch'):
                 try:
                     feedback_df = pd.DataFrame(get_feedback_data())
                 except Exception as e:
@@ -2652,7 +2652,7 @@ def render_sidebar():
                         mime='text/csv',
                         type="primary",
                         key="sidebar_feedback_download",
-                        use_container_width=True
+                        width='stretch'
                     )
             if not _export_allowed:
                 st.sidebar.caption(
@@ -2758,7 +2758,7 @@ def render_main_area():
             st.button(
                 f"查询「{_hint.get('lemma')}」",
                 key="wordform_switch_button",
-                use_container_width=True,
+                width='stretch',
                 on_click=_switch_to_wordform_lemma,
                 args=(_hint.get("lemma"),),
             )
@@ -3014,7 +3014,7 @@ def render_interactive_graph_page() -> None:
                         # 簇名（DB 数据值）过 _t：十二次类为词表固定常量，ZH_EN 已收录译名
                         f"{_t(cluster['sub_cat'])}{_t('（', ' (')}{cluster['size']} {_t('词', 'words')} / {cluster['edge_count']} {_t('边', 'edges')}{_t('）', ')')}",
                         key=f"graph_cluster_{cluster['id']}",
-                        use_container_width=True,
+                        width='stretch',
                         on_click=_pick_cluster_verb,
                         args=(cluster["id"],),
                 )
@@ -3138,7 +3138,7 @@ def render_corpus_dataset_page() -> None:
     view = df[df[_t("动词", "Verb")].str.contains(kw, case=False, na=False)] if kw else df
     st.dataframe(
         view,
-        use_container_width=True,
+        width='stretch',
         hide_index=True,
         column_config={
             _t("总频次", "Total Freq"): st.column_config.NumberColumn(format="%,d"),
@@ -3171,7 +3171,7 @@ def render_corpus_dataset_page() -> None:
             "prominence_score": _t("重心得分S", "Prominence S"), "cand_rank": _t("候选排名", "Cand. Rank"),
         })
         st.bar_chart(sc_df.set_index(_t("意象图式", "Image Schema"))[_t("重心得分S", "Prominence S")], height=220)
-        st.dataframe(sc_df, use_container_width=True, hide_index=True)
+        st.dataframe(sc_df, width='stretch', hide_index=True)
     else:
         st.info(_t("「{v}」暂无重心得分数据。", "No prominence scores for \"{v}\" yet.").format(v=picked))
 
@@ -3183,7 +3183,7 @@ def render_corpus_dataset_page() -> None:
             "word": _t("证据搭配词", "Evidence Collocate"),
             "logdice": "logDice", "slot": _t("所在槽位", "Slot"),
         })
-        st.dataframe(ev_df, use_container_width=True, hide_index=True)
+        st.dataframe(ev_df, width='stretch', hide_index=True)
     else:
         st.info(_t("暂无图式证据数据。", "No schema evidence data yet."))
 
@@ -3235,7 +3235,7 @@ def render_corpus_dataset_page() -> None:
             _v_drop = _t("剔除", "Drop")
             edited = st.data_editor(
                 coll_df,
-                use_container_width=True,
+                width='stretch',
                 hide_index=True,
                 key=f"coll_editor_{picked}_{slot}",
                 disabled=[_k_slot, _k_rank, _k_coll, "logDice", _k_freq, _k_combo, _k_cfreq],
@@ -3425,7 +3425,7 @@ def render_word_relation_section(verb: str) -> None:
                     st.button(
                         label,
                         key=f"cluster_member_{member}",
-                        use_container_width=True,
+                        width='stretch',
                         on_click=select_example_verb,
                         args=(member,),
                     )
@@ -3506,7 +3506,7 @@ def render_domain_family_page() -> None:
         "family": _t("语义系（初判）", "Family (pre-screen)"),
         "n_senses": _t("义位数", "Senses"), "n_verbs": _t("词数", "Words"),
     })
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.dataframe(df, width='stretch', hide_index=True)
     st.bar_chart(df.set_index(_t("语义系（初判）", "Family (pre-screen)"))[_t("义位数", "Senses")], height=260)
 
     # ---- 逐义位明细（域/系/词三级过滤）----
@@ -3561,7 +3561,7 @@ def render_domain_family_page() -> None:
         sdf = sdf[sdf[_c_word].str.contains(kw, case=False, na=False)]
     st.caption(_t("当前筛选 {n} 条义位。", "{n} senses match the current filter.").format(n=len(sdf)))
     st.dataframe(
-        sdf, use_container_width=True, hide_index=True,
+        sdf, width='stretch', hide_index=True,
         column_config={
             _c_def: st.column_config.TextColumn(width="medium"),
             _c_ex: st.column_config.TextColumn(width="medium"),
@@ -4406,7 +4406,7 @@ def render_submission_flow() -> None:
                 "状态": "已定稿" if s.get("status") == STATUS_ADJUDICATED else "已提交",
                 "提交时间": str(s.get("submitted_at") or "—"),
             })
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(rows), width='stretch', hide_index=True)
         st.caption(f"共 {len(my_subs)} 条 · 独立性：仅本人提交可见"
                    f"（annotator 之间互相不可见，规范 §0）。")
     else:
@@ -4528,7 +4528,7 @@ def render_reviewer_panel() -> None:
                     "已提交": r.get("n_submitted"),
                     "已定稿": r.get("n_adjudicated"),
                 } for r in stats]),
-                use_container_width=True, hide_index=True,
+                width='stretch', hide_index=True,
             )
         else:
             st.info(_t("暂无任务分配/提交数据。"))

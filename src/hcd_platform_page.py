@@ -255,12 +255,12 @@ def _render_screening_import(upfile: Any) -> None:
     if plan["rejected_rows"]:
         st.warning(_t("存在缺义位标签的行（已排除）：", "Rows without sense label (skipped):"))
         st.dataframe(pd.DataFrame(plan["rejected_rows"]),
-                     use_container_width=True, hide_index=True)
+                     width='stretch', hide_index=True)
     if plan.get("duplicate_rows"):
         st.warning(_t("重复键明细（跨 sheet 同名义位——先见者胜出）：",
                       "Duplicate keys (first occurrence wins):"))
         st.dataframe(pd.DataFrame(plan["duplicate_rows"]),
-                     use_container_width=True, hide_index=True)
+                     width='stretch', hide_index=True)
     if st.button(_t("确认导入义位池", "Confirm import"), key="hcd_btn_import_screening",
                  type="primary"):
         if _gate(_ADMIN_ROLES, "导入义位池") is None:
@@ -328,7 +328,7 @@ def _render_coding_import(upfile: Any) -> None:
             st.warning(_t(
                 "以下义位不在义位池（先导入甄别结果 xlsx 再来）：",
                 "Senses not in the pool (import the screening xlsx first):"))
-            st.dataframe(pd.DataFrame(missing), use_container_width=True,
+            st.dataframe(pd.DataFrame(missing), width='stretch',
                          hide_index=True)
         # 不清空 uploader（同上：widget 态后置赋值会抛异常；upsert 幂等）
         st.rerun()
@@ -457,7 +457,7 @@ def _render_screening_workbench(roles: set) -> None:
     }
 
     if not can_edit:
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width='stretch', hide_index=True)
         st.caption(_t("甄别判定修改需 editor 及以上权限（当前只读）。"))
         return
 
@@ -471,7 +471,7 @@ def _render_screening_workbench(roles: set) -> None:
         int(r["id"]): {"status": r["status"],
                        "reason": r["reject_reason"] or None} for r in rows}
     edited = st.data_editor(
-        df, use_container_width=True, hide_index=True, num_rows="fixed",
+        df, width='stretch', hide_index=True, num_rows="fixed",
         column_config=colcfg, key=editor_key,
         on_change=_screening_editor_autosave if can_edit else None)
     changed: List[Tuple[int, str, Optional[str]]] = []
@@ -660,7 +660,7 @@ def _render_annotation_checklist(
         elif view == _t("仅未标注", "Unannotated only"):
             rows = [r for r in rows if "未标注" in r["标注状态"]]
         st.dataframe(pd.DataFrame(rows).drop(columns=["id"]),
-                     use_container_width=True, hide_index=True)
+                     width='stretch', hide_index=True)
         n_done = sum(1 for r in rows if "已标注" in r["标注状态"])
         st.caption(_t("共 {n} 条（已标注 {d} / 未标注 {u}）。",
                       ).format(n=len(rows), d=n_done, u=len(rows) - n_done))
@@ -1150,7 +1150,7 @@ def _render_batch_report(batch: Dict[str, Any], me: Dict[str, Any],
             _t("达标", "passed"): _t("✅ 是", "✅ yes") if r["passed"]
             else _t("❌ 否", "❌ no"),
             _t("冲突条目", "conflicts"): len(r.get("conflicts") or []),
-        } for r in runs]), use_container_width=True, hide_index=True)
+        } for r in runs]), width='stretch', hide_index=True)
 
     _render_matrix_export(batch, latest)
 
@@ -1188,7 +1188,7 @@ def _render_alpha_report(run: Dict[str, Any], batch: Dict[str, Any]) -> None:
             _t("特征", "feature"): c.get("code"),
             _t("双方取值", "values"): " vs ".join(
                 f"{k}={v}" for k, v in (c.get("values") or {}).items()),
-        } for c in conflicts]), use_container_width=True, hide_index=True)
+        } for c in conflicts]), width='stretch', hide_index=True)
     else:
         st.success(_t("无冲突条目（两套编码完全一致或尚无成对数据）。",
                       "No conflicts."))
@@ -1217,7 +1217,7 @@ def _per_feature_chart(per_feature: dict) -> None:
         fig.update_layout(yaxis_range=[-0.1, 1.1],
                           yaxis_title="Krippendorff's α",
                           height=380, margin=dict(l=10, r=10, t=30, b=10))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     except ImportError:
         st.bar_chart(pd.Series(values, index=names))
 
@@ -1391,7 +1391,7 @@ def _render_hcd_dendrogram(dendro: Dict[str, Any]) -> None:
                       annotation_position="top right")
     fig.update_layout(height=560, margin=dict(l=10, r=10, t=40, b=10),
                       xaxis=dict(tickfont=dict(size=9)), plot_bgcolor="#ffffff")
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
     coph = dendro.get("cophenetic")
     coph_note = (f"cophenetic 共表相关系数 {coph:.3f}（越高树越保真两两距离）。"
                  if coph else "")
@@ -1429,7 +1429,7 @@ def _render_hcd_graph(graph: Dict[str, Any]) -> None:
                      template="plotly_white")
     fig.update_traces(textposition="top center", textfont_size=9)
     fig.update_layout(height=560, margin=dict(l=10, r=10, t=30, b=10))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
     st.caption(_t(
         f"经典 MDS（Torgerson）前两主轴，解释率 "
         f"{float(graph.get('explained') or 0) * 100:.1f}%——两维投影不保证 "
@@ -1500,7 +1500,7 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                      "medoid": c["medoid"]["verb"] + f"-S{c['medoid']['sense_no']}"
                      if c["medoid"] else "—"}
                     for c in recut["clusters"]]
-            st.dataframe(pd.DataFrame(rows), use_container_width=True,
+            st.dataframe(pd.DataFrame(rows), width='stretch',
                          hide_index=True)
             if _gate(_REVIEWER_PLUS, "保存聚类运行") is not None:
                 if st.button(_t("保存为新运行版本", "Save as new run version"),
@@ -1544,7 +1544,7 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                                  "periphery": "边缘"}.get(m["tier"], m["tier"]),
                         "到 medoid 距离": round(m["gower_to_medoid"], 4),
                     } for m in cl["members"]]),
-                        use_container_width=True, hide_index=True)
+                        width='stretch', hide_index=True)
 
     with sub[2]:
         recut3 = hcd_cluster.recut_clusters(
@@ -1566,7 +1566,7 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                 "算法": r["algorithm"], "义位数": r["n_senses"],
                 "簇数": r["n_clusters"], "已锁定": r["n_locked"],
                 "时间": r["created_at"],
-            } for r in runs]), use_container_width=True, hide_index=True)
+            } for r in runs]), width='stretch', hide_index=True)
             if _REVIEWER_PLUS & roles:
                 st.markdown("---")
                 del_id = st.selectbox(_t("删除运行（级联删簇与成员）",
@@ -1636,7 +1636,7 @@ def _render_hcd_division(me: Dict[str, Any], roles: set) -> None:
                 "操作": "保留",
                 "目标簇": "",
             } for m in cluster["members"]]),
-            use_container_width=True, hide_index=True,
+            width='stretch', hide_index=True,
             column_config={
                 "sense_id": st.column_config.NumberColumn(disabled=True),
                 "义位": st.column_config.TextColumn(disabled=True),
@@ -1676,7 +1676,7 @@ def _render_hcd_division(me: Dict[str, Any], roles: set) -> None:
         st.dataframe(pd.DataFrame([{
             "义位": f"{m['verb']}-S{m['sense_index']} {m['sense_label']}",
             "tier": m["tier"] or "—",
-        } for m in cluster["members"]]), use_container_width=True,
+        } for m in cluster["members"]]), width='stretch',
             hide_index=True)
 
     # 簇锁定（reviewer+ + α 达标硬闸）
@@ -1723,7 +1723,7 @@ def _render_tab_auxiliary() -> None:
                 st.markdown(f"**{title}**")
                 st.caption(desc)
                 st.button(_t("前往使用", "Open"), key=f"hcd_aux_{page_key}",
-                          use_container_width=True,
+                          width='stretch',
                           on_click=lambda pk=page_key:
                           st.session_state.update(page=pk))
 
@@ -1759,7 +1759,7 @@ def _render_tab_auxiliary() -> None:
             "logDice 均值": round(r["mean_logdice"] or 0, 2),
             "prominence": round(r["prominence_score"] or 0, 3),
             "排名": r["cand_rank"],
-        } for r in scores]), use_container_width=True, hide_index=True)
+        } for r in scores]), width='stretch', hide_index=True)
     evidence = get_corpus_schema_evidence(sel_verb, top_n=3)
     if evidence:
         with st.expander(_t("图式证据搭配（每图式前 3 条）", "Collocation evidence"),
@@ -1768,7 +1768,7 @@ def _render_tab_auxiliary() -> None:
                 "图式": r["schema_name"], "排名": r["rank_no"],
                 "搭配词": r["word"], "logDice": round(r["logdice"] or 0, 2),
                 "槽位": r["slot"],
-            } for r in evidence]), use_container_width=True, hide_index=True)
+            } for r in evidence]), width='stretch', hide_index=True)
     st.caption(_t(
         "⚠️ 语料是词目层数据（无词义消歧）——只作义位图式判定的辅助证据，"
         "不能自动赋值图式标签，最终以人工标注为准（需求步骤 6 口径）。"))
@@ -1879,7 +1879,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
         st.dataframe(pd.DataFrame([{
             "核心特征": f["label"], "簇内均值": f["mean"],
             "取值": f.get("value_label") or f["mean"],
-        } for f in schema["core_features"]]), use_container_width=True,
+        } for f in schema["core_features"]]), width='stretch',
             hide_index=True)
     slots = schema.get("variable_slots") or []
     if slots:
@@ -1938,7 +1938,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
         st.markdown(f"**{_t('图式维度', 'Schema')}**："
                     f"{(tpl['图式维度'] or {}).get('name') or '—'}")
         st.dataframe(pd.DataFrame(tpl["语义参数维度"]),
-                     use_container_width=True, hide_index=True)
+                     width='stretch', hide_index=True)
         st.caption(_t("句法维度（A1/A2 仅核验，不进聚类）："
                       f"{tpl['句法维度']['transitivity']}"))
         st.caption(_t("OALD10 词典原文（拆语法码）：",
@@ -1981,7 +1981,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                 "版本": f"v{r['version']}", "时间": r.get("created_at"),
                 "修订人": r.get("edited_by_name") or r.get("edited_by"),
                 "要点": r.get("note") or "",
-            } for r in history]), use_container_width=True, hide_index=True)
+            } for r in history]), width='stretch', hide_index=True)
 
 
 # ============================================

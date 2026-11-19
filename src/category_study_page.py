@@ -311,10 +311,10 @@ def render_matrix_view(data: Dict[str, Any]) -> None:
             xaxis=dict(side="top", tickangle=-45),
             plot_bgcolor="#ffffff",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     except ImportError:
         st.dataframe(df.style.background_gradient(
-            cmap="Blues", vmin=0, vmax=2), use_container_width=True)
+            cmap="Blues", vmin=0, vmax=2), width='stretch')
 
     st.caption(
         "列序与编码矩阵表一致：P（路径）/ M1（主体）/ M2（情态）/ M3（介质）/ "
@@ -331,7 +331,7 @@ def render_matrix_view(data: Dict[str, Any]) -> None:
             "语体": s.get("register") or "",
             "备注": s.get("remark") or "",
         } for label, s in zip(labels, senses)]
-        st.dataframe(pd.DataFrame(rows2), use_container_width=True,
+        st.dataframe(pd.DataFrame(rows2), width='stretch',
                      hide_index=True)
 
 
@@ -410,7 +410,7 @@ def render_alignment_view(data: Dict[str, Any]) -> None:
                      text="汉语簇", showarrow=False, font=dict(size=13)),
             ],
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     except ImportError:
         pass
 
@@ -428,7 +428,7 @@ def render_alignment_view(data: Dict[str, Any]) -> None:
         "Gower 距离": a["gower_distance"],
         "判定": a["verdict"],
     } for a in alignments]
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(rows), width='stretch', hide_index=True)
 
     for a in alignments:
         color = VERDICT_COLORS.get(a["verdict"], "#4a5568")
@@ -485,7 +485,7 @@ def _render_schema_alignment(data: Dict[str, Any]) -> None:
         )
         left, right = st.columns([2, 3])
         with left:
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
         with right:
             st.markdown(
                 "<div style='font-size:0.85em;color:#4a5568;'>"
@@ -512,7 +512,7 @@ def _render_schema_alignment(data: Dict[str, Any]) -> None:
         st.dataframe(pd.DataFrame([{
             "图式": r["schema"], "英语": r["en_size"], "汉语": r["zh_size"],
             "距离": r["distance"], "判定": r["verdict"],
-        } for r in rows]), use_container_width=True, hide_index=True)
+        } for r in rows]), width='stretch', hide_index=True)
 
     st.caption(
         "图式由 P/M/C 编码推导：追逐标注 → 互动位移；P1=1 → 源点脱离；"
@@ -579,7 +579,7 @@ def _render_radar_overlay(data: Dict[str, Any]) -> None:
                 title=f"簇画像叠加：英簇{a['en_cluster_no']} vs 汉簇{a['zh_cluster_no']}",
                 height=420,
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
     except ImportError:
         pass
 
@@ -621,9 +621,9 @@ def _render_feature_mean_chart(senses: List[Dict[str, Any]]) -> None:
             xaxis=dict(title="特征均值（/2 归一）"), plot_bgcolor="#ffffff",
             legend=dict(orientation="h", yanchor="bottom", y=1.0),
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     except ImportError:
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width='stretch', hide_index=True)
 
     # 差异要点：路径三特征贡献主要分歧（P1 汉语高，P2/P3 英语独有）
     top = sorted(rows, key=lambda r: abs(r["英语"] - r["汉语"]), reverse=True)[:3]
@@ -750,7 +750,7 @@ def render_overview_view(data: Dict[str, Any]) -> None:
             "标注": s.get("tag") or "",
             "簇": _cluster_no_cell(s),
         } for s in data["senses"] if s["language"] == "en"]
-        st.dataframe(pd.DataFrame(rows), use_container_width=True,
+        st.dataframe(pd.DataFrame(rows), width='stretch',
                      hide_index=True)
         st.caption("证据链：OALD10 释义+例句；Word Sketch 语料佐证待补"
                    "（enTenTen21 已有检索结果）。")
@@ -766,7 +766,7 @@ def render_overview_view(data: Dict[str, Any]) -> None:
             "簇": _cluster_no_cell(s),
             "备注": (s.get("remark") or "")[:80],
         } for s in data["senses"] if s["language"] == "zh"]
-        st.dataframe(pd.DataFrame(rows), use_container_width=True,
+        st.dataframe(pd.DataFrame(rows), width='stretch',
                      hide_index=True)
         st.caption("证据链：《现汉7》释义+例句；《现代汉语规范词典》对查与 "
                    "BCC 语料核查待补。◇号隐喻例不计入判定。")

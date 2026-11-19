@@ -2038,7 +2038,7 @@ def _render_dendrogram(dendro: Dict[str, Any]) -> None:
         xaxis=dict(tickfont=dict(size=10)),
         plot_bgcolor="#ffffff",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
     if cut is not None:
         cut_note = (f"红色虚线为 k={k} 的探索性切分参考线"
                     f"（该高度再合并一次即跌破 {k} 簇）—— ")
@@ -2119,7 +2119,7 @@ def _render_tier_bars(cluster: Dict[str, Any]) -> None:
             m["gower_to_medoid"] for m in members) * 1.15)]),
         plot_bgcolor="#ffffff",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
 
 
 # ============================================
@@ -2544,7 +2544,7 @@ def _render_sense_graph_tab(dendro: Dict[str, Any]) -> None:
         height=520, margin=dict(l=10, r=10, t=30, b=10),
         plot_bgcolor="#ffffff", legend=dict(orientation="h"),
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
     explained_pct = f"{graph.get('explained') or 0.0:.1%}"
     st.caption(
         f"口径注记（论文 §7.2「节点=义位、距离=Gower、原型居中」）："
@@ -2816,7 +2816,7 @@ def _render_schema_family_tab(category: str, language: str) -> None:
     if not result:
         st.caption(_t("点上方「⚙️ 计算图式家族谱系」生成。"))
         return
-    st.dataframe(_sf.families_summary(result), use_container_width=True,
+    st.dataframe(_sf.families_summary(result), width='stretch',
                  hide_index=True)
     for f in result.get("families", []):
         proto = f["prototype"]
