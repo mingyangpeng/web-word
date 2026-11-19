@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
@@ -147,7 +147,6 @@ def build_schema_families(schemas: List[Dict[str, Any]],
     families: List[Dict[str, Any]] = []
     for fam_no in sorted(fam_groups):
         members_idx = sorted(fam_groups[fam_no])
-        members = [schemas[i] for i in members_idx]
         # 代表图式：族内平均 Gower 距离最小者（与 schema_family_clusters 的
         # medoid 同判据同序——min 稳定取首个最小，medoids 仅作透明输出）
         proto_idx = (

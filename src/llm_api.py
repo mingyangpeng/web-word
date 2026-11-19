@@ -15,7 +15,6 @@ import os
 import json
 import time
 import logging
-import hashlib
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Optional, Dict, Any, List
@@ -671,5 +670,3 @@ class APIKeyError(LLMError):
 class RateLimitError(LLMError):
     """Exception when rate limit is exceeded."""
     pass
-
-

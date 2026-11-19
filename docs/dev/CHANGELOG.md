@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2026-11-20 · 批次 82：基线 lint 清理——F401/F841/W391 全清（自动轮巡视件）
+
+- batch81 全目录 flake8 基线 84 条中的**死代码类**全清（-7→77，余量全为 E501 长字符串块/E303 空行等结构性项，不动）：llm_api 未用 hashlib import＋文件尾空行；schema_family 未用 Optional＋未用 members 纯推导式（families 用 members_idx 直取）；tools/pack_check 未用 Optional；users_admin_page 未用 FEATURE_SPECS import＋未用 grouped 字典推导式（循环直取 _SIDEBAR_ZONES）——六处均先核 RHS 无副作用再删
+- 全量 **3343 passed / 0 failed**（持平——行为零变更）
+
 ## 2026-11-20 · 批次 81：use_container_width 全量迁移 width='stretch'（自动轮巡视件）
 
 - 8502 运行日志被 Streamlit 弃用告警刷屏（use_container_width 将移除；109 处调用全部为 =True 变体）→ 机械迁移 108 处调用点（src/ 17 文件，1 处剩余为注释性散文）为 width='stretch'；迁移前逐控件核验 11 类（dataframe/form_submit_button/plotly_chart/button/data_editor/bar_chart/altair_chart 等）在 1.57 均已支持 width；flake8 src/ 全目录 84→84 条（零新增，sed 只缩短行）；浏览器渲染 + 新日志弃用告警 0 次实证

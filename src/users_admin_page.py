@@ -1037,7 +1037,6 @@ def _render_page_feature_switches(me: Dict[str, Any]) -> None:
     不重复判定。
     """
     from src.page_plugins import (
-        FEATURE_SPECS,
         LOCKED_PAGES,
         ensure_page_plugins_tables,
         list_feature_settings,
@@ -1070,7 +1069,6 @@ def _render_page_feature_switches(me: Dict[str, Any]) -> None:
     page_states = {str(r.get("page_key")): r for r in list_page_settings()}
     from src.app import _SIDEBAR_ZONES  # 七区分组单一事实源（与侧边栏同源）
 
-    grouped = {zone: keys for zone, keys in _SIDEBAR_ZONES}
     rendered = set()
     for zone, zone_keys in _SIDEBAR_ZONES:
         st.markdown(f"<span style='color:#718096;font-size:0.85rem;'>{_t(zone)}</span>",
