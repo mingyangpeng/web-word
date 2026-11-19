@@ -156,14 +156,6 @@ def _render_header() -> None:
         ))
 
 
-def _render_placeholder(title: str, desc: str) -> None:
-    """步骤 4-7 建设中占位（后续批次再接 i18n——渐进式口径）。"""
-    st.markdown(f"<h3 style='{HEADER_H3}'>🚧 {title}</h3>",
-                unsafe_allow_html=True)
-    st.info(_t("该步骤属于后续批次（本次先完成前三步）。", "Planned for a later batch."))
-    st.caption(desc)
-
-
 # ============================================
 # ① 义位导入与甄别
 # ============================================

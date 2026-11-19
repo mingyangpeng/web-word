@@ -8,7 +8,9 @@
      本模块落库；命令行形态 scripts/load_hcd_platform.py，两入口共用同一管道）
    → 「② 语义特征标注」工作台双人编码（hcd_feature_codings 按 coder 维度存）
    → 「③ 信度核验」抽样批次 + Krippendorff's α（复用 src/reliability.compute_alpha）
-   → （后续批次）聚类/谱系树/MDS —— 本模块只存编码矩阵，聚类消费在步骤 4。
+   → 「④ 聚类与图谱」Gower + 层次聚类/谱系树/MDS（src/hcd_cluster.py 消费本模块
+     的编码矩阵，计算链复用 cluster_analysis 纯函数）→ 「⑤ 图式与释义模板」
+     （src/hcd_template.py，复用 template_engine 纯函数与修订表）。
 
 与既有 cs_*（category study，d1 跑范畴）的关系：**刻意分表**。d2 编码手册与
 d1 的特征语义不同（P5：路径构型 vs 速度；M3 介质：步行/飞行/滑行滚动/涉水 vs
