@@ -62,8 +62,6 @@ _REVIEWER_PLUS = {"sys_admin", "dict_admin", "reviewer"}
 # 模板修订角色（与 template_revision_db.CAN_REVISE_ROLES 同源对齐——P1-6）
 _REVISE_ROLES = {"editor", "reviewer", "dict_admin"}
 
-_MEMBER_BADGE_COLORS = {"原型成员": "#2f855a", "边界成员": "#c05621"}
-
 # 甄别工作台显示列（释义截断展示，完整内容在义位卡/导出里）
 _SCREENING_DEF_MAX = 60
 
@@ -348,7 +346,6 @@ def _render_screening_workbench(roles: set) -> None:
         "释义": (r["definition"] or "")[:_SCREENING_DEF_MAX],
         "状态": r["status"],
         "剔除原因": r["reject_reason"] or "",
-        "原型/边界": r["membership"] or "",
     } for r in rows])
     status_opts = ["保留", "剔除"]
     reason_opts = list(hcd_db.HCD_REJECT_REASONS)
@@ -362,7 +359,6 @@ def _render_screening_workbench(roles: set) -> None:
         "状态": st.column_config.SelectboxColumn(options=status_opts,
                                                  required=True),
         "剔除原因": st.column_config.SelectboxColumn(options=reason_opts),
-        "原型/边界": st.column_config.TextColumn(disabled=True),
     }
 
     if not can_edit:
@@ -513,23 +509,20 @@ def _render_batch_banner(me: Dict[str, Any]) -> None:
 
 
 def _render_sense_card(sense: Dict[str, Any]) -> None:
-    """义位卡：徽章 + 释义/例句 + 双证据备注。"""
-    badge = ""
-    if sense.get("membership"):
-        color = _MEMBER_BADGE_COLORS.get(sense["membership"], "#4a5568")
-        # get_badge_html 契约：text 须已 HTML 转义（membership 来自 DB）
-        badge = "　" + get_badge_html(escape(str(sense["membership"])), color)
+    """义位卡：释义/例句 + 双证据备注。
+
+    原型/边界归属不在卡上展示（batch70-cont：甄别/编码阶段原型未知——
+    该信息是聚类后典型性分析的产出，预填值仅存库与复现导出）。
+    """
     title = escape(f"{sense['verb']}（义项{sense['sense_index']}）"
                    f"{sense['sense_label']}")
-    st.markdown(f"<h3 style='{HEADER_H3}'>{title}{badge}</h3>",
+    st.markdown(f"<h3 style='{HEADER_H3}'>{title}</h3>",
                 unsafe_allow_html=True)
     st.caption(f"{_t('Levin 类别', 'Levin class')}：{sense['levin_class'] or '—'}")
     if sense.get("definition"):
         st.markdown(f"**{_t('OALD10 释义', 'OALD10 definition')}**：{sense['definition']}")
     if sense.get("example"):
         st.markdown(f"**{_t('典型例句', 'Example')}**：*{sense['example']}*")
-    if sense.get("membership_note"):
-        st.caption(f"{_t('成员裁定说明', 'Membership note')}：{sense['membership_note']}")
     if sense.get("dual_evidence_note"):
         st.caption(f"{_t('双证据备注', 'Dual-evidence note')}：{sense['dual_evidence_note']}")
 
