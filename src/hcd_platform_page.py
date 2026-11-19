@@ -1531,11 +1531,20 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
             "💡 想先看完整链路效果？「③ 信度核验」页有「🎬 生成演示数据」一键"
             "预编码演示（可清除）。"))
         return
-    run_id = st.selectbox(_t("选择运行", "Select run"),
-                          [r["id"] for r in runs],
-                          format_func=lambda rid: f"#{rid} "
-                          f"{next((r['version'] for r in runs if r['id'] == rid), '')}",
-                          key="hcd_tpl_run")
+    # 排序：有锁定簇的运行排前（⑤ 只消费锁定簇——默认落用户可直接用的
+    # 运行，而非「锁定闸」空态；同组内新 id 在前）
+    locked_cnt = {r["id"]: hcd_cluster.count_locked_clusters(int(r["id"]))
+                  for r in runs}
+    runs = sorted(runs, key=lambda r: (locked_cnt[r["id"]] > 0, r["id"]),
+                  reverse=True)
+    run_id = st.selectbox(
+        _t("选择运行（已锁定簇的运行排前）", "Select run (locked-first)"),
+        [r["id"] for r in runs],
+        format_func=lambda rid: next(
+            f"#{rid} {r['version']}"
+            + (f" · 已锁定 {locked_cnt[rid]} 簇" if locked_cnt[rid] else "")
+            for r in runs if r["id"] == rid),
+        key="hcd_tpl_run")
     run = hcd_cluster.get_hcd_cluster_run(int(run_id))
     locked = [c for c in (run or {}).get("clusters", []) if c["locked"]]
     if not locked:
