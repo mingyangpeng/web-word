@@ -674,12 +674,25 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
 
     current = hcd_db.get_coding(sid, pick_coder)
     cur_feats: Dict[str, int] = current.get("features", {})
-    # AI 草稿（本会话内有效；人工确认保存后随版本留痕清出）
+    # 人工审核工作流（batch71：先 AI 标注、人工审核）——「AI 初始标注」(-3)
+    # 的编码作为预填草稿载入：自身未编码的项直接预选 AI 值，自身已改的项
+    # 以自身值优先；每个控件 help 附 AI 参照值。保存归当前标注人账号，
+    # 与 AI 版并存（③ 按 coder 比对一致性）。
+    ai_feats: Dict[str, int] = {}
+    if pick_coder != hcd_db.AI_CODER_ID:
+        try:
+            ai_feats = hcd_db.get_coding(sid, hcd_db.AI_CODER_ID).get(
+                "features", {})
+        except Exception:  # noqa: BLE001 —— AI 对照载入失败不阻塞手填
+            ai_feats = {}
+    ai_prefilled = [c for c in hcd_db.HCD_CODES
+                    if c not in cur_feats and c in ai_feats]
+    for c in ai_prefilled:
+        cur_feats[c] = ai_feats[c]
     ai_draft = st.session_state.get(f"hcd_ai_draft_{sid}") or {}
     if ai_draft:
-        merged = dict(ai_draft)
-        merged.update({k: v for k, v in cur_feats.items()})
-        cur_feats = merged
+        for k, v in ai_draft.items():
+            cur_feats[k] = v
         st.caption(_t(
             "🤖 AI 预填草稿已载入——请逐项审核后保存（AI 仅参考，定稿人工裁定）。",
             "AI draft loaded — review then save."))
@@ -691,6 +704,9 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
         code = feat["code"]
         help_text = (f"判定标准：{feat['standard']}\n\n典型示例：{feat['examples']}"
                      f"\n\n易错点：{feat['pitfall']}")
+        if code in ai_feats and cur_feats.get(code) != ai_feats[code]:
+            help_text += (f"\n\n⚠️ AI 初始标注为 {ai_feats[code]}"
+                          f"（与当前值不同——重点核对）")
         if feat["kind"] == "value":
             opt_vals = [None] + [v for v, _d in feat["options"]]
             opt_desc = {v: d for v, d in feat["options"]}
@@ -726,6 +742,11 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
         _t("双证据备注（OALD 与语料分歧写此）", "Dual-evidence note"),
         value=note_default, key=f"hcd_ann_note_{sid}")
 
+    if ai_prefilled:
+        st.caption(_t(
+            f"🤖 已载入 AI 初始标注预填（{len(ai_prefilled)} 项）——请逐项审核"
+            "修改后保存：保存归你（当前标注人）的账号，与「AI 初始标注」版"
+            "并存，③ 信度自动比对两套编码。", "AI prefill loaded for review."))
     st.caption(_t(
         "「— 未标注」的项不写入本次保存（留待后续补标）；已编码项不受影响。"
         "勾选/填写任意一项即可点保存。",
