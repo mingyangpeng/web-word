@@ -69,7 +69,7 @@ _SCREENING_DEF_MAX = 60
 def _user_name_map() -> Dict[int, str]:
     """users.id → username（hcd_* 表不 join users，展示名一律页面层解析；
     演示标注者（coder_id=-1/-2）非真实账号，页面层命名）。"""
-    demo = dict(hcd_db.DEMO_CODER_NAMES)
+    demo = {**hcd_db.DEMO_CODER_NAMES, **hcd_db.AI_CODER_NAMES}
     try:
         demo.update({int(u["id"]): u["username"] for u in list_users()})
     except Exception:
@@ -1191,9 +1191,11 @@ def _matrix_coder_candidates(me: Dict[str, Any]) -> List[int]:
     for c in coders:
         if c > 0 and c not in candidates:
             candidates.append(c)
-    if hcd_db.DEMO_CODER_ID in coders and \
-            hcd_db.DEMO_CODER_ID not in candidates:
-        candidates.append(hcd_db.DEMO_CODER_ID)
+    # AI 初始标注（-3）优先于演示（-1）：AI 初始标注是待人工审核的真实
+    # 建议编码；演示（crc32）仅是链路演示数据
+    for special in (hcd_db.AI_CODER_ID, hcd_db.DEMO_CODER_ID):
+        if special in coders and special not in candidates:
+            candidates.append(special)
     return candidates
 
 

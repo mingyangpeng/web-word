@@ -593,6 +593,8 @@ def get_senses_by_ids(ids: List[int]) -> List[Dict[str, Any]]:
 DEMO_CODER_ID = -1      # 演示主标注者
 DEMO_CODER_ID2 = -2     # 演示副标注者
 DEMO_CODER_NAMES = {DEMO_CODER_ID: "演示标注者", DEMO_CODER_ID2: "演示副标注者"}
+AI_CODER_ID = -3        # AI 初始标注（ZCode 按编码手册生成，待人工审核）
+AI_CODER_NAMES = {AI_CODER_ID: "AI 初始标注"}
 
 
 def _demo_feature_values(sense_row: Dict[str, Any]) -> Dict[str, int]:
@@ -651,7 +653,7 @@ def clear_demo_data() -> Dict[str, int]:
     """清除全部演示数据（演示编码 / 演示批次及其运行 / 演示聚类运行）。
 
     只动 coder_id=-1/-2 与演示批次（coder_primary_id=-1）——真实研究数据
-    零触碰。返回各类删除计数。
+    与 AI 初始标注（-3）零触碰。返回各类删除计数。
     """
     counts = {"codings": 0, "batches": 0, "runs": 0}
     try:
