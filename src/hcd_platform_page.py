@@ -175,6 +175,17 @@ def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
     m2.metric(_t("保留（有效义位清单）", "Retained"), stats["kept"])
     m3.metric(_t("剔除", "Rejected"), stats["rejected"])
     m4.metric(_t("已有人落码", "Coded (any coder)"), stats["coded"])
+    # batch73 P2-7 页面侧收尾：构成分列（真实/AI 初始/演示）——演示数据
+    # 不混入真实进度展示（coded=去重 sense 合计，三维按 coder 类别计数，
+    # 一义位多类落码会同时计入多组，故只作构成展示不求和回写）
+    if stats["coded"]:
+        st.caption(_t(
+            "落码构成：真实账号 {real} ｜ AI 初始标注 {ai} ｜ 演示 {demo}"
+            "（演示数据不计入真实标注进度）",
+            "Composition: real {real} | AI initial {ai} | demo {demo} "
+            "(demo codings excluded from real progress)",
+        ).format(real=stats["coded_real"], ai=stats["coded_ai"],
+                 demo=stats["coded_demo"]))
 
     if stats["total"] == 0:
         st.info(_t(
