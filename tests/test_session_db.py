@@ -18,6 +18,8 @@ import src.mysql_db as db  # noqa: E402
 from src import session_db  # noqa: E402
 
 TEST_DB = "web_word_session_test"
+# 滑动续期锚用：TTL 一半（剩余恰低于阈值 → 触发顺延）
+SESSION_HALF_DAYS = session_db.SESSION_TTL_DAYS // 2
 
 
 @pytest.fixture
@@ -192,3 +194,56 @@ class TestFailOpen:
         # 表未建时（哨兵重置 + 直连坏库）ensure 返回 False 不抛
         monkeypatch.setattr(session_db, "_TABLES_ENSURED", False)
         assert session_db.ensure_session_table() is False
+
+
+class TestResolveSessionChecked:
+    """resolve_session_checked 双态契约（batch75 A3）：区分「确认无效」与
+    「库不可用」——恢复链据此只对前者落闩/审计，后者静默跳轮重试。"""
+
+    def test_valid_token_returns_id_and_db_ok(self, session_sandbox):
+        session_db.ensure_session_table()
+        token = session_db.create_session(7)
+        assert session_db.resolve_session_checked(token) == (7, True)
+
+    def test_invalid_token_confirmed(self, session_sandbox):
+        # 假 token / 过期 / 已撤销：db_ok=True（确认无效，可落闩+审计）
+        session_db.ensure_session_table()
+        assert session_db.resolve_session_checked("forged-token") == (None, True)
+        tok = session_db.create_session(7, days=-1)  # 过期
+        assert session_db.resolve_session_checked(tok) == (None, True)
+        tok2 = session_db.create_session(7)
+        session_db.revoke_session(tok2)
+        assert session_db.resolve_session_checked(tok2) == (None, True)
+
+    def test_empty_token_confirmed_invalid(self, session_sandbox):
+        # 空 token 不触库即确认无效（None, True）
+        assert session_db.resolve_session_checked("") == (None, True)
+        assert session_db.resolve_session_checked(None) == (None, True)
+
+    def test_db_unavailable_returns_db_ok_false(self, session_sandbox, monkeypatch):
+        # 库不可用：(None, False)——恢复链不落闩不审计，下一轮重试
+        session_db.ensure_session_table()
+        token = session_db.create_session(7)
+
+        def _boom(*a, **k):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(session_db, "get_db_cursor", _boom)
+        assert session_db.resolve_session_checked(token) == (None, False)
+
+    def test_sliding_parity_with_resolve(self, session_sandbox):
+        # 滑动续期与 resolve_session 同源：临期会话经 checked 解析后 expires_at
+        # 同样顺延（与既有 test_sliding_renewal_extends_expiry 同款 SQL 时钟口径）
+        session_db.ensure_session_table()
+        token = session_db.create_session(7, days=SESSION_HALF_DAYS)
+        with db.get_db_cursor() as cur:
+            cur.execute("SELECT expires_at FROM user_sessions WHERE token_hash=%s",
+                        (session_db._hash_token(token),))
+            before = cur.fetchone()["expires_at"]
+        uid, ok = session_db.resolve_session_checked(token)
+        assert (uid, ok) == (7, True)
+        with db.get_db_cursor() as cur:
+            cur.execute("SELECT expires_at FROM user_sessions WHERE token_hash=%s",
+                        (session_db._hash_token(token),))
+            after = cur.fetchone()["expires_at"]
+        assert after > before  # 剩余 < TTL/2 → 顺延一个 TTL
