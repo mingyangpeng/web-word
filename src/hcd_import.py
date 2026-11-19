@@ -61,11 +61,15 @@ def _header_map(rows: List[tuple], header_i: int) -> Dict[str, int]:
     return mapping
 
 
-def _iter_sense_rows(ws, header_i: int, seq_col: int, verb_col: int):
+def _iter_sense_rows(ws, header_i: int, seq_col: int, verb_col: int,
+                     skipped: Optional[List[Dict[str, Any]]] = None):
     """yield (行号, 行元组)：序号为 int 且词目非空的数据行（跳过脚注/空行）。
 
     列位一律由表头映射传入（d2 文件 A 列为空、序号在 B 列、词目在 C 列，
     不写死 0/1）。脚注「注：…」行序号非整数 → 自动跳过。
+    batch75 H11：词目非空但序号不可解析的行此前静默消失（不进清单也不进
+    报告，台账 rows_total 对不上）——传入 skipped 列表时逐行记录
+    {row, verb, seq}，由调用方进 warnings/预览。
     """
     for i, row in enumerate(ws.iter_rows(min_row=header_i + 2, values_only=True),
                             start=header_i + 2):
@@ -81,8 +85,12 @@ def _iter_sense_rows(ws, header_i: int, seq_col: int, verb_col: int):
             try:
                 float_seq = float(seq)
             except ValueError:
+                if skipped is not None:
+                    skipped.append({"row": i, "verb": verb, "seq": seq})
                 continue
             if not float_seq.is_integer():
+                if skipped is not None:
+                    skipped.append({"row": i, "verb": verb, "seq": seq})
                 continue  # 非整浮点序号（异常数据）不进清单
         yield i, row
 
@@ -96,8 +104,10 @@ def parse_screening_workbook(data: bytes) -> Dict[str, Any]:
          duplicates}, "rejected_rows": [{row, reason}]}
     """
     out: Dict[str, Any] = {"ok": False, "error": None, "senses": [],
-                           "stats": {"kept": 0, "rejected": 0, "duplicates": 0},
-                           "rejected_rows": []}
+                           "stats": {"kept": 0, "rejected": 0, "duplicates": 0,
+                                     "skipped": 0},
+                           "rejected_rows": [], "duplicate_rows": [],
+                           "skipped_rows": [], "warnings": []}
     try:
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     except Exception as e:
@@ -105,7 +115,7 @@ def parse_screening_workbook(data: bytes) -> Dict[str, Any]:
         return out
 
     sheet_status = [("保留义位清单", "保留"), ("剔除义位清单", "剔除")]
-    seen_keys = set()
+    seen_keys: Dict[tuple, tuple] = {}  # key → (sheet 名, status)——重复键报来源
     try:
         matched = 0
         for frag, status in sheet_status:
@@ -123,8 +133,9 @@ def parse_screening_workbook(data: bytes) -> Dict[str, Any]:
             if "词目" not in colmap or "义位标签" not in colmap:
                 out["error"] = f"sheet「{name}」表头缺少 词目/义位标签 列"
                 return out
+            skipped: List[Dict[str, Any]] = []
             for i, row in _iter_sense_rows(ws, header_i, _seq_col(rows, header_i),
-                                           colmap["词目"]):
+                                           colmap["词目"], skipped=skipped):
                 verb = _cell(row[colmap["词目"]])
                 label = _cell(row[colmap["义位标签"]]) if "义位标签" in colmap else ""
                 sense_index = (_cell(row[colmap["义项号"]])
@@ -138,13 +149,28 @@ def parse_screening_workbook(data: bytes) -> Dict[str, Any]:
                                  if status == "剔除" and "剔除原因" in colmap else None)
                 if not label:
                     out["rejected_rows"].append(
-                        {"row": i, "reason": f"义位标签为空（{verb}）"})
+                        {"row": i, "sheet": name,
+                         "reason": f"义位标签为空（{verb}）"})
                     continue
                 key = (verb, sense_index, label)
                 if key in seen_keys:
                     out["stats"]["duplicates"] += 1
+                    src_sheet, src_status = seen_keys[key]
+                    # batch75 H11：跨 sheet 重复键报来源与两侧状态（同名义位
+                    # 同列两表且状态相反时，导入结果取决于 sheet 顺序——
+                    # 必须可见而非静默先见者赢）
+                    out["warnings"].append(
+                        f"行 {i}（{name}）：{verb}/{sense_index or '—'}/{label} "
+                        f"与「{src_sheet}」重复 —— 已去重，取先见者"
+                        f"（{src_status}）")
+                    out["duplicate_rows"].append(
+                        {"row": i, "sheet": name, "verb": verb,
+                         "sense_index": sense_index, "sense_label": label,
+                         "status": status,
+                         "duplicate_of_sheet": src_sheet,
+                         "duplicate_of_status": src_status})
                     continue
-                seen_keys.add(key)
+                seen_keys[key] = (name, status)
                 out["senses"].append({
                     "verb": verb, "levin_class": levin or None,
                     "sense_index": sense_index, "sense_label": label,
@@ -152,6 +178,14 @@ def parse_screening_workbook(data: bytes) -> Dict[str, Any]:
                     "example": example or None,
                     "status": status, "reject_reason": reject_reason or None,
                 })
+            # batch75 H11：词目非空但序号不可解析的行不再静默消失——
+            # 计入 stats.skipped 并逐行告警（台账 rows_total 口径随之补齐）
+            out["skipped_rows"].extend(skipped)
+            out["stats"]["skipped"] += len(skipped)
+            for r in skipped:
+                out["warnings"].append(
+                    f"行 {r['row']}（{name}）：词目「{r['verb']}」序号不可解析"
+                    f"（{r['seq']!r}）—— 已跳过，不计入义位池")
         if matched == 0:
             out["error"] = ("未找到「保留义位清单 / 剔除义位清单」sheet —— "
                             "请上传第二阶段义位甄别结果.xlsx")
@@ -208,7 +242,9 @@ def parse_coding_workbook(data: bytes) -> Dict[str, Any]:
         feature_cols = [j for j, c in enumerate(rows[header_i])
                         if _cell(c)[:1] in ("P", "M", "C", "A")
                         and len(_cell(c)) <= 40 and _cell(c) != ""]
-        for i, row in _iter_sense_rows(ws, header_i, seq_col, verb_col):
+        skipped: List[Dict[str, Any]] = []
+        for i, row in _iter_sense_rows(ws, header_i, seq_col, verb_col,
+                                       skipped=skipped):
             label = _cell(row[colmap["义位标签"]])
             sense_index = _cell(row[colmap["义项号"]]) if "义项号" in colmap else ""
             if not label:
@@ -243,6 +279,13 @@ def parse_coding_workbook(data: bytes) -> Dict[str, Any]:
             elif membership == "边界成员":
                 out["stats"]["boundary"] += 1
         out["stats"]["total"] = len(out["rows"])
+        # batch75 H11：序号不可解析的异常行计数进 stats + warnings（脚注行
+        # 词目为空，不在此列；只收词目非空的真异常）
+        out["stats"]["skipped"] = len(skipped)
+        for r in skipped:
+            out["warnings"].append(
+                f"行 {r['row']}：词目「{r['verb']}」序号不可解析"
+                f"（{r['seq']!r}）—— 已跳过")
         filled = 0
         for _i, row in _iter_sense_rows(ws, header_i, seq_col, verb_col):
             filled += sum(1 for j in feature_cols

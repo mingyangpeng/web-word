@@ -244,12 +244,22 @@ def _render_screening_import(upfile: Any) -> None:
         return
     s = plan["stats"]
     st.success(_t(
-        "解析成功：保留 {kept} / 剔除 {rejected} / 文件内重复键 {dup}（已去重）",
-        "Parsed: kept {kept} / rejected {rejected} / dup keys {dup}",
-    ).format(kept=s["kept"], rejected=s["rejected"], dup=s["duplicates"]))
+        "解析成功：保留 {kept} / 剔除 {rejected} / 文件内重复键 {dup}"
+        " / 序号异常跳过 {skip}",
+        "Parsed: kept {kept} / rejected {rejected} / dup keys {dup} / "
+        "bad-seq skipped {skip}",
+    ).format(kept=s["kept"], rejected=s["rejected"], dup=s["duplicates"],
+             skip=s.get("skipped", 0)))
+    for w in plan.get("warnings", []):
+        st.warning(w)
     if plan["rejected_rows"]:
         st.warning(_t("存在缺义位标签的行（已排除）：", "Rows without sense label (skipped):"))
         st.dataframe(pd.DataFrame(plan["rejected_rows"]),
+                     use_container_width=True, hide_index=True)
+    if plan.get("duplicate_rows"):
+        st.warning(_t("重复键明细（跨 sheet 同名义位——先见者胜出）：",
+                      "Duplicate keys (first occurrence wins):"))
+        st.dataframe(pd.DataFrame(plan["duplicate_rows"]),
                      use_container_width=True, hide_index=True)
     if st.button(_t("确认导入义位池", "Confirm import"), key="hcd_btn_import_screening",
                  type="primary"):
@@ -262,7 +272,8 @@ def _render_screening_import(upfile: Any) -> None:
             return
         batch_id = hcd_db.record_import_batch(
             upfile.name, "screening", hashlib.sha256(data).hexdigest(),
-            rows_total=len(plan["senses"]) + len(plan["rejected_rows"]),
+            rows_total=(len(plan["senses"]) + len(plan["rejected_rows"])
+                        + len(plan.get("skipped_rows", []))),
             rows_ok=len(plan["senses"]), rows_rejected=len(plan["rejected_rows"]),
             detail={"stats": s, "counts": counts}, imported_by=me["id"])
         ui_kit.flash(_t(

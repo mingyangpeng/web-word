@@ -286,3 +286,53 @@ class TestRealD2Coding:
         assert keep_keys == code_keys, \
             f"保留清单与编码表键漂移: only_keep={keep_keys - code_keys} " \
             f"only_code={code_keys - keep_keys}"
+
+
+# ============================================
+# batch75 H11：跨 sheet 重复键报来源 + 序号异常行不静默消失
+# ============================================
+
+class TestScreeningH11Edges:
+    def test_cross_sheet_duplicate_reports_source(self):
+        # 同一义位（verb/序号/标签）同时列在保留与剔除两 sheet：先见者（保留）
+        # 胜出，但 duplicate_rows/warnings 必须指明来源 sheet 与两侧状态
+        dup = ["amble", "51.3.2 跑跳类", "1", "缓行义", "to walk slowly", ""]
+        wb = _screening_wb(
+            keep_rows=[["arrive", "51.1", "1", "到达义", "def", "ex"], dup],
+            reject_rows=[dup])
+        out = parse_screening_workbook(_xlsx_bytes(wb))
+        assert out["ok"] and out["stats"]["duplicates"] == 1
+        assert len(out["senses"]) == 2  # arrive + amble（保留先见）
+        d = out["duplicate_rows"][0]
+        assert d["verb"] == "amble" and d["status"] == "剔除"
+        assert d["duplicate_of_sheet"] == "保留义位清单"
+        assert d["duplicate_of_status"] == "保留"
+        assert any("与「保留义位清单」重复" in w for w in out["warnings"])
+
+    def test_bad_seq_row_recorded_not_silent(self):
+        # 词目非空但序号不可解析：此前静默消失——现进 skipped_rows/stats/
+        # warnings（脚注行词目为空不受影响，仍结构性跳过）
+        wb = _screening_wb(
+            keep_rows=[["arrive", "51.1", "1", "到达义", "def", "ex"]],
+            reject_rows=[])
+        ws = wb["保留义位清单"]
+        ws.append([None, "缺序号!", "phantom", "51.9", "9", "幽灵义",
+                   "def", "ex"])
+        out = parse_screening_workbook(_xlsx_bytes(wb))
+        assert out["ok"]
+        assert out["stats"]["skipped"] == 1
+        assert out["skipped_rows"][0]["verb"] == "phantom"
+        assert all(s["verb"] != "phantom" for s in out["senses"])
+        assert any("序号不可解析" in w for w in out["warnings"])
+
+    def test_coding_bad_seq_warned(self):
+        rows = [{"verb": "arrive", "sense_index": "1", "sense_label": "到达义",
+                 "membership": "原型成员"}]
+        wb = _coding_wb(rows)
+        ws = wb["语义特征标注编码表"]
+        ws.append([None, "x", "phantom", "", "9", "幽灵义", "", "",
+                   *([None] * 18), None, None, "", None])
+        out = parse_coding_workbook(_xlsx_bytes(wb))
+        assert out["ok"] and out["stats"]["skipped"] == 1
+        assert all(r["verb"] != "phantom" for r in out["rows"])
+        assert any("序号不可解析" in w for w in out["warnings"])

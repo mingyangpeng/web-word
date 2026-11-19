@@ -223,3 +223,42 @@ class TestCookieBridgeJs:
                             lambda js, height: captured.update(h=height))
         cookie_bridge.clear_session_cookie_js("x")
         assert captured["h"] == 1
+
+
+class TestLogoutFullClear:
+    """登出全清契约（A2 收尾）：双清 + 闩锁 + flash + 写旗标不穿越全清。"""
+
+    def test_logout_revokes_clears_latches(self, fresh_session, monkeypatch):
+        st.session_state["user"] = {"id": 7, "username": "alice"}
+        st.session_state["_remember_token"] = "tokA"
+        st.session_state["_pending_session_cookie"] = "tokA"  # 迟到的写旗标
+        st.session_state["page"] = "annotate"
+        revoked = []
+        monkeypatch.setattr(session_db, "revoke_session",
+                            lambda tok: revoked.append(tok) or True)
+        monkeypatch.setattr("src.user_context_db.upsert_state",
+                            lambda *a, **k: True)
+        app._logout()
+        assert revoked == ["tokA"]  # 服务端会话撤销（权威 token）
+        assert "user" not in st.session_state and \
+            "page" not in st.session_state  # 全清（白名单外不留业务键）
+        assert "_pending_session_cookie" not in st.session_state  # 写旗标被全清吞掉——登出轮不会先写 cookie
+        assert st.session_state[app._PENDING_COOKIE_CLEAR_KEY] is True  # 清旗标在全清后落
+        assert st.session_state["_cookie_restore_dead"] is True  # 闩锁：同连接不再撞已撤销 token
+        assert st.session_state[app._LOGOUT_FLASH_KEY] is True  # 下轮提示
+
+    def test_logout_fail_open_without_db(self, fresh_session, monkeypatch):
+        # DB 不可用：revoke_session 内部 fail-open（自吞 DB 异常返 False）
+        # 不阻断登出——浏览器侧清 cookie 照常、flash 照常
+        st.session_state["user"] = {"id": 7, "username": "alice"}
+        st.session_state["_remember_token"] = "tokB"
+
+        def _boom(*a, **k):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(session_db, "get_db_cursor", _boom)
+        monkeypatch.setattr("src.user_context_db.upsert_state", _boom)
+        app._logout()
+        assert st.session_state[app._PENDING_COOKIE_CLEAR_KEY] is True
+        assert st.session_state[app._LOGOUT_FLASH_KEY] is True
+        assert "user" not in st.session_state

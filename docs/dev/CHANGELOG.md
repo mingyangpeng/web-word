@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2026-11-20 · 批次 77：复审收尾——导入解析边界可见化（H11）+ 登出全清契约锚（A2 收尾）
+
+- **H11 导入两条边界不再静默**：①甄别解析跨 sheet 重复键报来源（同名义位列保留/剔除两表时先见者赢——此前无任何提示，导入结果取决于 sheet 顺序；duplicate_rows 明细含两侧 sheet 与状态 + warnings 逐条）；②词目非空但序号不可解析的行此前静默消失（不进清单不进报告，台账 rows_total 对不上）——skipped 计数进 stats、逐行进 warnings/预览 dataframe，_iter_sense_rows 增可选 skipped 收集参数（甄别/编码表两解析器同享）；① 导入预览增告警区 + 重复/跳过明细表，导入台账 rows_total 补齐 skipped 口径
+- **A2 收尾**：登出全清契约锚 2 用例（revoke 权威 token/全清不留业务键/迟到的写旗标被全清吞掉——登出轮不会先写 cookie/清旗标与闩锁在全清后落；DB 不可用 fail-open 不阻断登出）
+- 全量 **3338 passed / 0 failed**（+5：导入 3 + 登出 2）——复审 P1×2/P2×13 至此全部闭环
+
 ## 2026-11-20 · 批次 76：hcd 全量复审修复（数据层 + 页面侧，P1×1 P2×9）
 
 - **partial 通道纪律**（H1/H4/H5）：save_coding partial 补类型闸（bool 借 True==1 过域闸会把 JSON true 落版本快照——与全量通道同一 isinstance 纪律）；note 三态口径（payload 带 note 键=显式表态：None=清空（页面清空输入框此前无法删除备注）、字符串=覆盖；不带键=保留旧值——输入框预填旧值故未动=原串重写行为不变）；**partial 合并语义补齐 5 条沙箱回归锚**（batch71 声称的测试此前全域不存在——合并保留原值/快照落合并全貌/空 features 拒/未知码域外值拒/bool 拒/note 三态）
