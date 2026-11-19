@@ -660,3 +660,19 @@ class TestBundleFingerprints:
         assert hcd_cluster.set_hcd_cluster_locked(int(cluster["cluster_id"]),
                                                   True, locked_by=7)
         assert hcd_cluster.state_fingerprint() != fp1
+
+
+class TestClearCoding:
+    """batch84 清单手动回退的数据层：清当前编码、版本快照保留、幂等。"""
+
+    def test_clear_keeps_versions_and_idempotent(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("amble", "1", "缓行义")])
+        sid = int(hcd_db.list_senses()[0]["id"])
+        assert hcd_db.save_coding(sid, 7, _full_payload({"P1": 1}))
+        assert hcd_db.get_coding(sid, 7)["features"] != {}
+        assert hcd_db.clear_coding(sid, 7) is True
+        assert hcd_db.get_coding(sid, 7)["features"] == {}  # 当前编码清空
+        assert len(hcd_db.list_coding_versions(sid, 7)) == 1  # 版本快照保留
+        assert hcd_db.clear_coding(sid, 7) is True  # 幂等（行数 0 亦成功）
+        assert hcd_db.get_coded_sense_ids(7) == []  # 回到未标注队列

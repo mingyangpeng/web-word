@@ -919,6 +919,25 @@ def save_coding(sense_id: int, coder_id: int, payload: Dict[str, Any],
         return False
 
 
+def clear_coding(sense_id: int, coder_id: int) -> bool:
+    """清除某标注人对某义位的当前编码（batch84：清单 ✅→⬜ 手动回退）。
+
+    hcd_coding_versions 版本快照**保留**（历史可回看、可从版本重录）；
+    重复清除幂等成功（行数 0 亦 True）；异常 False fail-closed。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM hcd_feature_codings "
+                "WHERE sense_id = %s AND coder_id = %s",
+                (int(sense_id), int(coder_id)),
+            )
+        return True
+    except Exception as e:
+        logger.error(f"clear_coding failed (sense={sense_id}, coder={coder_id}): {e}")
+        return False
+
+
 def _option_domain(code: str) -> Tuple[int, ...]:
     """特征取值域（编码手册 options；哑变量 0/1）。"""
     for feat in HCD_FEATURES:

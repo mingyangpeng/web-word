@@ -592,8 +592,10 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
              done=len(coded_ids), total=len(retained)))
     st.progress(min(len(coded_ids) / max(len(retained), 1), 1.0))
 
-    # 已标注/未标注清单（batch71-cont：一眼看清进度、逐条定位）
-    _render_annotation_checklist(retained, coded_ids, coder_names)
+    # 已标注/未标注清单（batch71-cont：一眼看清进度、逐条定位；batch84：
+    # 筛选带数量 + 标注状态列手动回退——✅→⬜ 清除当前编码，版本快照保留）
+    _render_annotation_checklist(retained, coded_ids, coder_names,
+                                 coder_id, coding_as_other, roles)
 
     f1, f2 = st.columns(2)
     with f1:
@@ -601,16 +603,26 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
         sel_levin = st.selectbox(_t("Levin 类别", "Levin class"), levin_opts,
                                  key="hcd_ann_levin")
     with f2:
-        only_uncoded = st.checkbox(_t("仅看本人未标", "Only uncoded by me"),
-                                   value=True, key="hcd_ann_uncoded")
+        # batch84：仅看本人未标 checkbox → 三态切换（全部/仅已标/仅未标）
+        scope_opts = [_t("全部", "All"),
+                      _t("仅看本人已标", "Only coded by me"),
+                      _t("仅看本人未标", "Only uncoded by me")]
+        scope = st.radio(_t("范围", "Scope"), scope_opts, index=2,
+                         horizontal=True, key="hcd_ann_scope")
 
+    if scope == scope_opts[1]:
+        in_scope = lambda sid: sid in coded_ids  # noqa: E731 —— 闭包直读已标集
+    elif scope == scope_opts[2]:
+        in_scope = lambda sid: sid not in coded_ids  # noqa: E731
+    else:
+        in_scope = lambda sid: True  # noqa: E731
     candidates = [s for s in retained
-                  if (not only_uncoded or int(s["id"]) not in coded_ids)
+                  if in_scope(int(s["id"]))
                   and (sel_levin in (_t("全部", "All"),)
                        or s["levin_class"] == sel_levin)]
     if not candidates:
-        st.success(_t("当前筛选下没有待标义位（本人已全部标注）。✅",
-                      "Nothing left to code under current filters. ✅"))
+        st.success(_t("当前筛选下没有义位（调整「范围」或「Levin 类别」）。",
+                      "Nothing under current filters."))
         return
 
     sel = st.selectbox(
@@ -631,18 +643,29 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
 
 def _render_annotation_checklist(
         retained: List[Dict[str, Any]], coded_ids: set,
-        coder_names: Dict[int, str]) -> None:
-    """📋 已标注/未标注清单（batch71-cont：按义位列出标注状态，方便查看）。
+        coder_names: Dict[int, str], coder_id: int,
+        coding_as_other: bool, roles: set) -> None:
+    """📋 已标注/未标注清单（batch71-cont；batch84 交互化）。
 
-    状态按所选标注人计（✅ 已标注 / ⬜ 未标注）；附 AI 初始标注有无——
-    人工审核工作流（AI 预填→人工确认）的进度一目了然。
+    状态按所选标注人计（✅ 已标注 / ⬜ 未标注）＋AI 初始标注有无；筛选
+    radio 每档带数量；底部只显示当前查看条数。batch84：标注状态列可手动
+    切换——已标注行取消勾选＝清除该标注人对此义位的当前编码（版本快照
+    保留，可回看/重录），义位即回到「仅看本人未标」工作队列；⬜→✅ 不
+    开放（状态由编码数据派生，须走表单编码产生）。权限：本人 annotator+、
+    代录 editor+；只读角色保持静态表。
     """
     with st.expander(_t("📋 已标注 / 未标注清单", "📋 Annotated / unannotated list"),
                       expanded=False):
-        view = st.radio(_t("查看", "View"),
-                        [_t("全部", "All"), _t("仅已标注", "Annotated only"),
-                         _t("仅未标注", "Unannotated only")],
-                        horizontal=True, key="hcd_chk_view")
+        n_all = len(retained)
+        n_done = sum(1 for s in retained if int(s["id"]) in coded_ids)
+        view_opts = [_t("全部", "All"), _t("仅已标注", "Annotated only"),
+                     _t("仅未标注", "Unannotated only")]
+        view_labels = [f"{o}（{c}）"
+                       for o, c in zip(view_opts, (n_all, n_done,
+                                                   n_all - n_done))]
+        view_label = st.radio(_t("查看", "View"), view_labels,
+                              horizontal=True, key="hcd_chk_view")
+        view_sel = view_labels.index(view_label)
         ai_ids = _ai_coded_ids()  # 循环外取一次（P1-5：避免 ~290 次/轮全量查询）
         rows = []
         for s in retained:
@@ -652,18 +675,69 @@ def _render_annotation_checklist(
                 "id": sid,
                 "义位": f"{s['verb']}-S{s['sense_index']} {s['sense_label']}",
                 "Levin": s["levin_class"] or "",
-                "标注状态": "✅ 已标注" if done else "⬜ 未标注",
+                "已标注": done,
                 "AI 初始标注": "有（待审核）" if sid in ai_ids else "—",
             })
-        if view == _t("仅已标注", "Annotated only"):
-            rows = [r for r in rows if "已标注" in r["标注状态"]]
-        elif view == _t("仅未标注", "Unannotated only"):
-            rows = [r for r in rows if "未标注" in r["标注状态"]]
-        st.dataframe(pd.DataFrame(rows).drop(columns=["id"]),
-                     width='stretch', hide_index=True)
-        n_done = sum(1 for r in rows if "已标注" in r["标注状态"])
-        st.caption(_t("共 {n} 条（已标注 {d} / 未标注 {u}）。",
-                      ).format(n=len(rows), d=n_done, u=len(rows) - n_done))
+        if view_sel == 1:
+            rows = [r for r in rows if r["已标注"]]
+        elif view_sel == 2:
+            rows = [r for r in rows if not r["已标注"]]
+        df = pd.DataFrame(rows)[["id", "义位", "Levin", "已标注",
+                                 "AI 初始标注"]]
+        can_toggle = ((not coding_as_other and bool(_CODER_PLUS & roles))
+                      or (coding_as_other and bool(_EDITOR_PLUS & roles)))
+        if can_toggle:
+            edited = st.data_editor(
+                df,
+                disabled=("id", "义位", "Levin", "AI 初始标注"),
+                column_config={
+                    "id": st.column_config.NumberColumn("ID"),
+                    "已标注": st.column_config.CheckboxColumn(
+                        _t("标注状态（勾=已标）", "Coded (checked)"),
+                        help=_t(
+                            "取消勾选＝清除该标注人对此义位的当前编码"
+                            "（版本快照保留可回看），义位回到「仅看本人未标」"
+                            "队列；确认后才生效。",
+                            "Uncheck = clear this coder's codings for the "
+                            "sense (version snapshots kept). Takes effect "
+                            "after confirmation.")),
+                },
+                width='stretch', hide_index=True,
+                key=f"hcd_chk_editor_{coder_id}")
+            done_before = {int(r["id"]): bool(r["已标注"]) for r in rows}
+            to_clear = [int(er["id"]) for _, er in edited.iterrows()
+                        if done_before.get(int(er["id"]))
+                        and not bool(er["已标注"])]
+            if to_clear:
+                clear_set = set(to_clear)
+                labels = [r["义位"] for r in rows if r["id"] in clear_set]
+                coder_name = coder_names.get(coder_id, coder_id)
+                st.warning(_t(
+                    "将清除 {n} 个义位的编码（标注人：{coder}）：{labels}"
+                    "——版本快照保留；确认后生效。",
+                    "Will clear codings of {n} sense(s) for {coder}: "
+                    "{labels} (version snapshots kept).",
+                ).format(n=len(to_clear), coder=coder_name,
+                         labels="、".join(labels)))
+                if st.button(_t("确认清除所选编码", "Confirm clearing"),
+                             type="primary",
+                             key=f"hcd_chk_clear_{coder_id}"):
+                    if coding_as_other and _gate(
+                            _EDITOR_PLUS, "清除他人编码（代录回退）") is None:
+                        return
+                    n_ok = sum(1 for sid in to_clear
+                               if hcd_db.clear_coding(sid, coder_id))
+                    ui_kit.flash(_t(
+                        "已清除 {n} 个义位的编码（标注人：{coder}）——"
+                        "版本快照保留，可从「版本记录」回看重录。",
+                        "Cleared {n} sense(s).").format(
+                            n=n_ok, coder=coder_name))
+                    st.rerun()
+        else:
+            st.dataframe(df.drop(columns=["id"]),
+                         width='stretch', hide_index=True)
+        # batch84：底部只显示当前查看的总条数（不再带全局已标/未标分解）
+        st.caption(_t("共 {n} 条。", "{n} row(s).").format(n=len(df)))
 
 
 def _ai_coded_ids() -> set:
@@ -808,10 +882,12 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
                 f"{feat['label']}", opt_vals,
                 format_func=lambda v: opt_desc[v], index=idx,
                 horizontal=True, help=help_text, key=f"hcd_f_{code}_{sid}_{coder_id}")
-            if pick is None:
-                continue  # 未标注 → 不进本次保存（部分保存）
-            values[code] = int(pick)
-            picked_any = True
+            if pick is not None:
+                # 未标注（None）→ 不进本次保存（部分保存）；不得 continue——
+                # 组尾 st.markdown("") 间距在循环尾部统一渲染，跳过会导致
+                # 勾几个未标注就塌几段组距（用户实测间距跳动）
+                values[code] = int(pick)
+                picked_any = True
         else:  # dummy 组（M1/M3 哑变量）
             st.markdown(f"**{feat['label']}**")
             cols = st.columns(len(feat["subs"]))
