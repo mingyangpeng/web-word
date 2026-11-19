@@ -90,3 +90,19 @@ class TestMatrixFingerprint:
 def test_dead_placeholder_removed(name):
     """batch74 清理：七步全建后 scaffold 占位渲染器已删（防复活哨兵）。"""
     assert not hasattr(hcd_platform_page, name)
+
+
+class TestDummyWriteValue:
+    """H3 哑变量写入裁定（batch75）：未判读的 0 不进 α/矩阵。"""
+
+    def test_checked_writes_one(self):
+        assert hcd_platform_page._dummy_write_value(True, False) == 1
+        assert hcd_platform_page._dummy_write_value(True, True) == 1
+
+    def test_uncoded_group_unchecked_skips(self):
+        # 全组从未自编码：未勾=未判读 → None（不写入）
+        assert hcd_platform_page._dummy_write_value(False, False) is None
+
+    def test_coded_group_unchecked_writes_zero(self):
+        # 组内曾自编码：未勾=显式裁定/纠偏 0（可撤销此前勾选）
+        assert hcd_platform_page._dummy_write_value(False, True) == 0

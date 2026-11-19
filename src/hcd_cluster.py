@@ -434,6 +434,38 @@ def count_locked_clusters(run_id: int) -> int:
         return 0
 
 
+def state_fingerprint() -> str:
+    """簇表全量状态指纹（⑦ bundle 缓存失效信号；batch75 H2/A4）。
+
+    覆盖 merge（成员移簇）/split（新簇+成员迁移）/reassign/锁 toggle 全部
+    成员级写路径：簇元信息 (id, cluster_no, size, locked) 逐行 + 成员
+    (cluster_id, sense_id) 全序拼接的 sha256 前 16 位——reassign 不改簇数/
+    总成员数但改逐行 size 与成员归属，行级拼接可感知。库不可用返回 "0"
+    （缓存靠 ttl 兜底，fail-open 口径同 hcd_db.senses_state_fingerprint）。
+    """
+    try:
+        import hashlib
+
+        parts: List[str] = []
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT id, cluster_no, size, locked FROM hcd_clusters
+                   ORDER BY id""")
+            for r in cursor.fetchall():
+                parts.append("|".join(str(int(r[k]))
+                                      for k in ("id", "cluster_no", "size",
+                                                "locked")))
+            cursor.execute(
+                """SELECT cluster_id, sense_id FROM hcd_cluster_members
+                   ORDER BY cluster_id, sense_id""")
+            parts.extend(f"{int(r['cluster_id'])}:{int(r['sense_id'])}"
+                         for r in cursor.fetchall())
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+    except Exception as e:
+        logger.debug(f"state_fingerprint failed: {e}")
+        return "0"
+
+
 def _locked_ids_in_run(cursor, run_id: int) -> set:
     """运行内已锁定簇 id 集（G3 冻结守卫共用）。"""
     cursor.execute(

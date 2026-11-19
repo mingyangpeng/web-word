@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import src.mysql_db as db  # noqa: E402
-from src import hcd_db  # noqa: E402
+from src import hcd_cluster, hcd_db  # noqa: E402
 
 TEST_DB = "web_word_hcd_test"
 
@@ -530,3 +530,133 @@ class TestScreeningAutosaveDiff:
         rows = [self._edited(291, "剔除", "非位移义", ""),
                 self._edited(293, "保留", None, "")]
         assert fn(rows, self.SNAPSHOT) == []
+
+
+# ============================================
+# batch75 复审修复锚：partial 通道纪律（H4/H5/H1）+ 进度口径（H6）
+# + 三维统计种数据（H8）+ bundle 指纹（H2）
+# ============================================
+
+class TestPartialCodingDiscipline:
+    """save_coding(partial=True) 合并语义回归锚（batch75 H1——batch71 声称的
+    「部分保存合并沙箱测试」此前全域不存在）。"""
+
+    def _sid(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        return int(hcd_db.list_senses()[0]["id"])
+
+    def test_merge_keeps_existing_and_snapshot_full(self, hcd_sandbox):
+        sid = self._sid(hcd_sandbox)
+        assert hcd_db.save_coding(sid, 7, _full_payload({"P1": 1}))
+        # partial 只写 P2——P1 保留原值
+        assert hcd_db.save_coding(sid, 7, {"features": {"P2": 1},
+                                           "note": None}, partial=True)
+        feats = hcd_db.get_coding(sid, 7)["features"]
+        assert feats["P1"] == 1 and feats["P2"] == 1  # 合并而非覆盖
+        snap = hcd_db.list_coding_versions(sid, 7)[0]["payload"]
+        assert snap["partial"] is True
+        assert snap["features"]["P1"] == 1 and snap["features"]["P2"] == 1  # 快照落合并全貌
+
+    def test_partial_empty_features_rejected(self, hcd_sandbox):
+        sid = self._sid(hcd_sandbox)
+        assert hcd_db.save_coding(sid, 7, {"features": {}}, partial=True) is False
+        assert hcd_db.get_coding(sid, 7)["features"] == {}  # 零写入
+
+    def test_partial_unknown_code_and_out_of_domain(self, hcd_sandbox):
+        sid = self._sid(hcd_sandbox)
+        assert hcd_db.save_coding(sid, 7, {"features": {"X9": 1}},
+                                  partial=True) is False
+        assert hcd_db.save_coding(sid, 7, {"features": {"P5": 9}},
+                                  partial=True) is False  # P5 域 0/1/2 之外
+        assert hcd_db.get_coding(sid, 7)["features"] == {}
+
+    def test_partial_bool_rejected(self, hcd_sandbox):
+        # H4：True 借相等性（True==1）过域闸 → 快照落 JSON true；类型闸拒之
+        sid = self._sid(hcd_sandbox)
+        assert hcd_db.save_coding(sid, 7, {"features": {"M2": True}},
+                                  partial=True) is False
+        assert hcd_db.get_coding(sid, 7)["features"] == {}
+
+    def test_note_clear_and_keep_semantics(self, hcd_sandbox):
+        # H5：带 note 键 None = 显式清空；不带 note 键 = 保留旧值
+        sid = self._sid(hcd_sandbox)
+        hcd_db.save_coding(sid, 7, _full_payload(note="旧备注"))
+        assert hcd_db.get_coding_note(sid, 7) == "旧备注"
+        # 不带键（脚本直调）→ 保留
+        hcd_db.save_coding(sid, 7, {"features": {"P1": 1}}, partial=True)
+        assert hcd_db.get_coding_note(sid, 7) == "旧备注"
+        # 带键 None（页面清空输入框 note or None）→ 清空
+        hcd_db.save_coding(sid, 7, {"features": {"P2": 1}, "note": None},
+                           partial=True)
+        assert hcd_db.get_coding_note(sid, 7) is None
+
+
+class TestCodedSenseIdsRetainedOnly:
+    """H6：已标清单只计保留义位（先标后剔不虚增进度）。"""
+
+    def test_rejected_sense_excluded(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义"),
+                              _sense("dash", "1", "冲刺义", status="剔除")])
+        rows = hcd_db.list_senses()
+        by_verb = {r["verb"]: int(r["id"]) for r in rows}
+        hcd_db.save_coding(by_verb["walk"], 7, _full_payload({"P1": 1}))
+        hcd_db.save_coding(by_verb["dash"], 7, _full_payload({"P1": 1}))
+        ids = hcd_db.get_coded_sense_ids(7)
+        assert by_verb["walk"] in ids and by_verb["dash"] not in ids
+
+
+class TestPoolStatsThreeDims:
+    """H8：get_pool_stats 三维拆分种数据回归锚（真实/AI/演示对计数）。"""
+
+    def test_seeded_dims_and_distinct_total(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义"),
+                              _sense("run", "1", "奔跑义")])
+        rows = hcd_db.list_senses()
+        s1, s2 = int(rows[0]["id"]), int(rows[1]["id"])
+        hcd_db.save_coding(s1, 7, _full_payload({"P1": 1}))           # 真实
+        hcd_db.save_coding(s1, -3, _full_payload({"P1": 0}))          # AI 同义位并存
+        hcd_db.save_coding(s2, -1, _full_payload({"P1": 0}))          # 演示主
+        hcd_db.save_coding(s2, -2, _full_payload({"P1": 1}))          # 演示副
+        stats = hcd_db.get_pool_stats()
+        assert stats["coded_real"] == 1
+        assert stats["coded_ai"] == 1
+        assert stats["coded_demo"] == 2
+        # coded = 去重 sense 合计（s1 真实+AI 并存只计一次）≠ 三维之和
+        assert stats["coded"] == 2
+
+
+class TestBundleFingerprints:
+    """H2：senses/簇状态指纹——写路径变更当轮可感知。"""
+
+    def test_senses_fp_changes_on_judgment_flip(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        fp1 = hcd_db.senses_state_fingerprint()
+        assert len(fp1) == 16
+        sid = int(hcd_db.list_senses()[0]["id"])
+        hcd_db.update_sense_judgment(sid, "剔除", "非位移义")
+        assert hcd_db.senses_state_fingerprint() != fp1
+
+    def test_cluster_fp_changes_on_lock_toggle(self, hcd_sandbox):
+        # 锁 toggle 不改簇数/总成员数（此前 sig 六分量全盲）——行级指纹可感知
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义"),
+                              _sense("run", "1", "奔跑义")])
+        ids = [int(r["id"]) for r in hcd_db.list_senses()]
+        for _sid in ids:
+            hcd_db.save_coding(_sid, 7, _full_payload())
+        matrix = hcd_cluster.load_hcd_matrix(7)
+        dendro = hcd_cluster.build_hcd_dendrogram(matrix, k=2)
+        recut = hcd_cluster.recut_clusters(dendro, 2)  # recut 下界 k≥2
+        run_id = hcd_cluster.save_hcd_cluster_run(
+            dendro, recut, hcd_cluster.compute_hcd_typicality(dendro, recut),
+            version="fp-测试", created_by=7)
+        fp1 = hcd_cluster.state_fingerprint()
+        assert len(fp1) == 16
+        cluster = hcd_cluster.get_hcd_cluster_run(run_id)["clusters"][0]
+        assert hcd_cluster.set_hcd_cluster_locked(int(cluster["cluster_id"]),
+                                                  True, locked_by=7)
+        assert hcd_cluster.state_fingerprint() != fp1

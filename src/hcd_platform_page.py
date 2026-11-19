@@ -1,4 +1,4 @@
-"""人机协同范畴化词典建模平台页面 —— 英语移动动词试点（d2）三步建模链路。
+"""人机协同范畴化词典建模平台页面 —— 英语移动动词试点（d2）七步建模链路。
 
 页面结构 = 需求七步的 tab 化（开发需求.docx，data/d2/开发需求.docx）：
 
@@ -160,6 +160,18 @@ def _render_header() -> None:
 # ① 义位导入与甄别
 # ============================================
 
+def _dummy_write_value(checked: bool, group_ever_coded: bool) -> Optional[int]:
+    """哑变量单格写入裁定（batch75 H3；纯函数供回归锚）。
+
+    勾选 → 1（判定为是，恒写）；未勾且组内曾自编码 → 0（显式裁定/纠偏，
+    组内语境有效）；未勾且全组从未自编码 → None（未判读不写入——此前恒写
+    0，双人各自未判的 0 对 0 会虚增逐特征 α、污染 G3 达标基线）。
+    """
+    if checked:
+        return 1
+    return 0 if group_ever_coded else None
+
+
 def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
     """metrics 行 + 导入段（管理员）+ 甄别工作台。"""
     m1, m2, m3, m4 = st.columns(4)
@@ -173,9 +185,11 @@ def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
     if stats["coded"]:
         st.caption(_t(
             "落码构成：真实账号 {real} ｜ AI 初始标注 {ai} ｜ 演示 {demo}"
-            "（演示数据不计入真实标注进度）",
-            "Composition: real {real} | AI initial {ai} | demo {demo} "
-            "(demo codings excluded from real progress)",
+            "（按「义位×落码者」对计数：一义位可多类并存、合计不等于左侧"
+            "「已有人落码」的去重义位数；演示数据不计入真实标注进度）",
+            "Composition by (sense × coder) pairs: one sense may appear in "
+            "several classes, so the sum need not equal the distinct-sense "
+            "count above; demo codings excluded from real progress.",
         ).format(real=stats["coded_real"], ai=stats["coded_ai"],
                  demo=stats["coded_demo"]))
 
@@ -729,6 +743,9 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
 
     current = hcd_db.get_coding(sid, coder_id)
     cur_feats: Dict[str, int] = current.get("features", {})
+    # batch75 H3：自身已编码集（须在 AI 预填合并**之前**捕获——合并后 cur_feats
+    # 含 AI 值，无法区分「自己判过」与「AI 预填带入」）
+    self_coded: set = set(cur_feats.keys())
     # P0-1 修复：表单全部 widget key 含 coder_id——keyed widget 的 index/value
     # 只在首注册生效，切换标注人后同一义位若沿用旧 key，radio/checkbox/备注框
     # 仍显示上一标注人的值并可能被合并保存到新标注人名下（跨标注人污染）
@@ -787,15 +804,35 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
         else:  # dummy 组（M1/M3 哑变量）
             st.markdown(f"**{feat['label']}**")
             cols = st.columns(len(feat["subs"]))
+            # batch75 H3：未判读的 0 不写入（此前恒写 0——双人各自未判的 0
+            # 对 0 虚增逐特征 α、污染达标基线，且与 caption「未标注的项不写
+            # 入」相悖）。组级「已判读」开关给全零组显式表态通道（全组从未
+            # 编码时 unchecked 无法表达「判否」——先写 1 再撤的回归路径不可
+            # 接受）；组曾自编码默认开（重编辑 unchecked=纠偏 0 语义不变），
+            # AI 预填组默认关（全 0 组须人工拨开关确认，不静默批量转移）
+            group_ever_coded = any(sub in self_coded
+                                   for sub, _lbl in feat["subs"])
+            judged = st.toggle(
+                _t("✅ 本组已逐项判读（未勾选项记 0）",
+                   "✅ Group judged (unchecked items = 0)"),
+                value=group_ever_coded,
+                key=f"hcd_jd_{feat['code']}_{sid}_{coder_id}",
+                help=_t(
+                    "判完请打开：勾=1、不勾=0。关闭时本组不写入本次保存"
+                    "（未判读的 0 不虚增信度一致性）。",
+                    "Turn on when judged: checked=1, unchecked=0. Off = "
+                    "group not written by this save."))
             for col, (sub, sub_label) in zip(cols, feat["subs"]):
                 with col:
                     checked = st.checkbox(
                         sub_label,
                         value=bool(cur_feats.get(sub, 0)),
                         key=f"hcd_f_{sub}_{sid}_{coder_id}")
-                    values[sub] = 1 if checked else 0
-                    if checked:
-                        picked_any = True
+                    v = _dummy_write_value(checked, judged)
+                    if v is not None:
+                        values[sub] = v
+                        if checked:
+                            picked_any = True
             st.caption(_t(f"可多选。判定标准：{feat['standard']}｜"
                           f"易错点：{feat['pitfall']}"))
         st.markdown("")
@@ -924,19 +961,27 @@ def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
                             else "演示-预编码",
                             created_by=int(actor["id"]),
                             coder_id=hcd_db.DEMO_CODER_ID)
-                    if run_id:
+                    # batch75 H7：锁定闸与手动路径同一契约（set_hcd_cluster_locked
+                    # docstring「页面层先校验 batch_has_passed」）——演示 α 不达标
+                    # 只生成运行不锁定（⑤ 只消费 locked 标志，绕闸即 G3 失守）
+                    if run_id and (alpha or {}).get("passed"):
                         for c in (hcd_cluster.get_hcd_cluster_run(
                                 run_id) or {}).get("clusters", []):
                             hcd_cluster.set_hcd_cluster_locked(
                                 int(c["cluster_id"]), True,
                                 locked_by=int(actor["id"]))
+                    locked_note = _t("簇已锁定", "clusters locked") \
+                        if (alpha or {}).get("passed") \
+                        else _t("α 未达标——簇未锁定（仅演示运行）",
+                                "alpha below gate — clusters not locked")
                     ui_kit.flash(_t(
                         "演示数据就绪：编码 {seeded} 条 ×2 套，批次 #{bid}（α={ov}），"
-                        "聚类运行 {rid}（簇已锁定）——④⑤⑦ 现已可全链查看。",
+                        "聚类运行 {rid}（{locked}）——④⑤⑦ 现已可全链查看。",
                         "Demo data ready.").format(
                             seeded=seeded["seeded"], bid=batch_id,
                             ov=alpha.get("overall_alpha"),
-                            rid=f"#{run_id}" if run_id else "（复用已有）"))
+                            rid=f"#{run_id}" if run_id else "（复用已有）",
+                            locked=locked_note))
                     st.rerun()
             with c_demo2:
                 if st.button(_t("清除演示数据", "Clear demo data"),
@@ -1932,11 +1977,6 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
 # ⑦ 复现材料导出（步骤 7：论文补充材料整套备份）
 # ============================================
 
-
-# ============================================
-# ⑦ 复现材料导出（步骤 7：论文补充材料整套备份）
-# ============================================
-
 @st.cache_data(show_spinner=False, ttl=30)
 def _replication_bundle_rows(coder_id: int, sig: str) -> Dict[str, Any]:
     """复现材料行集（batch67 重构：一次取数构建全部件，zip/单件共用）。
@@ -2137,6 +2177,12 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
         str(len(hcd_db.list_iaa_batches())),
         str(hcd_db.count_iaa_runs()),  # P2-2：α 运行增删也失效 bundle
         _matrix_content_fingerprint(coder_id) if coder_id else "0",
+        # batch75 H2/A4：编码指纹只覆盖 (id, features)——导出内容还会被
+        # ①甄别判定/元数据翻转（updated_at 必变）与 ④成员级写路径（merge/
+        # split/reassign/锁 toggle，改逐行 size 与归属）改变，各加一个
+        # 全量状态指纹分量，ttl 窗口内写路径变更当轮失效缓存
+        hcd_db.senses_state_fingerprint(),
+        hcd_cluster.state_fingerprint(),
     ))
     try:
         bundle = _replication_bundle_rows(int(coder_id), sig)

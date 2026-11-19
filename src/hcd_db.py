@@ -33,6 +33,7 @@ d1 的特征语义不同（P5：路径构型 vs 速度；M3 介质：步行/飞�
 xlsx 是初判事实源，平台内的人工翻转判定优先于文件（导入只补元数据）。
 """
 
+import hashlib
 import json
 import logging
 import random
@@ -368,7 +369,7 @@ HCD_TABLES_SQL = [
 ]
 
 
-# 进程级哨兵：同一进程内 DDL 只跑一轮（每次渲染 6 条 CREATE IF NOT EXISTS
+# 进程级哨兵：同一进程内 DDL 只跑一轮（每次渲染 9 条 CREATE IF NOT EXISTS
 # 纯属浪费；module_plugins/user_context_db 的 _TABLES_ENSURED 同机制先例）
 _TABLES_ENSURED = False
 
@@ -544,6 +545,28 @@ def get_pool_stats() -> Dict[str, int]:
     except Exception as e:
         logger.debug(f"get_pool_stats failed: {e}")
         return stats
+
+
+def senses_state_fingerprint() -> str:
+    """义位池状态指纹（⑦ bundle 缓存失效信号；batch75 H2/A4）。
+
+    (总行数, 保留数, updated_at 最大值) 的 sha256 前 16 位——甄别判定翻转/
+    元数据修订（update_sense_judgment / update_sense_metadata）都走 UPDATE，
+    updated_at ON UPDATE CURRENT_TIMESTAMP 必变；行集增删变 count。库不可用
+    返回 "0"（与无变化语义合并，缓存靠 ttl 兜底，fail-open 口径）。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT COUNT(*) AS n, COALESCE(SUM(status = '保留'), 0) AS kept,
+                          COALESCE(MAX(updated_at), NOW()) AS last_touch
+                   FROM hcd_senses""")
+            row = cursor.fetchone()
+            payload = f"{int(row['n'])}|{int(row['kept'])}|{row['last_touch']}"
+            return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+    except Exception as e:
+        logger.debug(f"senses_state_fingerprint failed: {e}")
+        return "0"
 
 
 def list_senses(status: Optional[str] = None, levin: Optional[str] = None,
@@ -835,16 +858,28 @@ def save_coding(sense_id: int, coder_id: int, payload: Dict[str, Any],
             if code not in HCD_CODES:
                 logger.warning(f"save_coding partial: 未知特征码 {code}")
                 return False
+            # batch75 H4：类型闸与全量通道（_validate_payload）同一纪律——
+            # bool 借相等性（True==1）过闸会把 JSON true 落进版本快照
+            if not isinstance(v, int) or isinstance(v, bool):
+                logger.warning(f"save_coding partial: {code}={v!r} 取值类型非法")
+                return False
             allowed = _option_domain(code)
             if v not in allowed:
                 logger.warning(f"save_coding partial: {code}={v} 超出选项域")
                 return False
+        note = payload.get("note", None)
+        if note is not None and not isinstance(note, str):
+            logger.warning("save_coding partial: note 须为字符串")
+            return False
         existing = get_coding(sense_id, coder_id)["features"]
         merged = dict(existing)
         merged.update(features)
-        note = payload.get("note")
-        if "note" in payload and payload.get("note") is not None:
-            merged_note = note
+        if "note" in payload:
+            # batch75 H5：payload 带 note 键即显式表态——None（页面清空输入框
+            # 时 note or None 落 None）= 清空备注；字符串 = 覆盖。此前 None 一律
+            # 视为「保留原值」，备注一经写入无法删除。输入框预填旧值，未改动
+            # = 原串重写，行为不变；无 note 键（脚本直调）= 保留旧值
+            merged_note = note if note else None
         else:
             merged_note = get_coding_note(sense_id, coder_id)
         version_payload = {"features": merged, "note": merged_note,
@@ -1004,11 +1039,18 @@ def count_coded_senses(coder_id: Optional[int] = None,
 
 
 def get_coded_sense_ids(coder_id: int) -> List[int]:
-    """某标注者已编码的义位 id 清单（标注台「仅看未标」过滤用）。"""
+    """某标注者已编码的**保留**义位 id 清单（标注台「仅看未标」/进度用）。
+
+    batch75 H6：只统计 status='保留'——先标后剔的义位编码仍在库（甄别翻转
+    不清编码），不过滤会出现「已标 291/290」的进度越界。
+    """
     try:
         with get_db_cursor() as cursor:
             cursor.execute(
-                "SELECT DISTINCT sense_id FROM hcd_feature_codings WHERE coder_id = %s",
+                """SELECT DISTINCT fc.sense_id
+                   FROM hcd_feature_codings fc
+                   JOIN hcd_senses s ON s.id = fc.sense_id
+                   WHERE fc.coder_id = %s AND s.status = '保留'""",
                 (int(coder_id),),
             )
             return [int(r["sense_id"]) for r in cursor.fetchall()]
