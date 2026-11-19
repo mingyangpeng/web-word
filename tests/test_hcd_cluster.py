@@ -365,24 +365,19 @@ class TestPickMatrixCoder:
     """P0-1 回归锚：真实批次主标注者优先于演示标注者（-1 永不遮蔽真实编码）。"""
 
     def test_real_batch_preferred_over_demo(self, cluster_sandbox):
+        """P0-1 回归锚（batch72 更新：候选顺序函数）：真实来源优先于演示。"""
         hcd_db.ensure_hcd_tables()
         from src import hcd_platform_page
 
         me = {"id": 7, "username": "u7", "display_name": "u7"}
-        # 场景：先建演示批次（coder=-1），真实标注者 7 编码后建真实批次
         hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
         hcd_db.seed_demo_codings()
         hcd_db.create_iaa_batch("演示批次", 10, 2026, -1, None)
-        # 无真实批次但有真实落码 → 真实落码者优先
         rows = hcd_db.list_senses(status="保留")
         hcd_db.save_coding(int(rows[0]["id"]), 7, _coding_payload(0))
-        assert hcd_platform_page._pick_matrix_coder(me) == 7
-        # 真实批次（主标注者=7）存在 → 优先于演示批次
         hcd_db.create_iaa_batch("真实批次", 10, 2026, 7, None)
-        assert hcd_platform_page._pick_matrix_coder(me) == 7
-        # 只有演示批次 + 无真实落码 → 才回落演示（-1）
-        hcd_db.upsert_senses([_sense("temp9", "1", "临时义")])
-        demo_only_me = {"id": 42, "username": "u42", "display_name": "u42"}
-        hcd_db.save_coding(int(rows[0]["id"]), 9, _coding_payload(0))  # 非演示落码
-        # 落码者含真实 id(7/9) → real 非空 → 返回 7（不再回落 -1）
-        assert hcd_platform_page._pick_matrix_coder(demo_only_me) == 7
+        # 候选顺序：真实批次主标(7) → 我(7 重复去重) → AI(-3) → 演示(-1)
+        cands = hcd_platform_page._matrix_coder_candidates(me)
+        assert cands[0] == 7, "真实批次主标注者必须排首"
+        assert -1 in cands, "演示编码在库时应作为兜底候选"
+        assert cands.index(-1) > cands.index(7), "演示不得排在真实之前"

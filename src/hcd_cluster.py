@@ -493,14 +493,17 @@ def split_hcd_member(sense_id: int, run_id: int) -> Optional[int]:
     try:
         with get_db_cursor(autocommit=False) as cursor:
             locked = _locked_ids_in_run(cursor, run_id)
+            # P1-4：成员查找＋锁定检查先于新簇 INSERT——守卫 return 时
+            # autocommit=False 事务照常提交，INSERT 在前会留下零成员孤儿簇
             cursor.execute(
-                """SELECT id FROM hcd_clusters WHERE run_id = %s
-                   ORDER BY cluster_no DESC LIMIT 1""",
-                (int(run_id),),
+                """SELECT m.id, m.cluster_id FROM hcd_cluster_members m
+                   JOIN hcd_clusters c ON m.cluster_id = c.id
+                   WHERE m.sense_id = %s AND c.run_id = %s""",
+                (int(sense_id), int(run_id)),
             )
-            row = cursor.fetchone()
-            if not row:
-                return None
+            old = cursor.fetchone()
+            if old and int(old["cluster_id"]) in locked:
+                return None  # 锁定簇成员不可拆出
             cursor.execute(
                 "SELECT MAX(cluster_no) AS mx FROM hcd_clusters WHERE run_id = %s",
                 (int(run_id),),
@@ -514,15 +517,6 @@ def split_hcd_member(sense_id: int, run_id: int) -> Optional[int]:
             )
             cursor.execute("SELECT LAST_INSERT_ID() AS id")
             new_cluster_id = int(cursor.fetchone()["id"])
-            cursor.execute(
-                """SELECT m.id, m.cluster_id FROM hcd_cluster_members m
-                   JOIN hcd_clusters c ON m.cluster_id = c.id
-                   WHERE m.sense_id = %s AND c.run_id = %s""",
-                (int(sense_id), int(run_id)),
-            )
-            old = cursor.fetchone()
-            if old and int(old["cluster_id"]) in locked:
-                return None  # 锁定簇成员不可拆出
             if old:
                 cursor.execute("DELETE FROM hcd_cluster_members WHERE id = %s",
                                (int(old["id"]),))

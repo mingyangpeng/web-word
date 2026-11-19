@@ -1091,6 +1091,12 @@ def get_iaa_batch(batch_id: int) -> Optional[Dict[str, Any]]:
                 # 与 list_iaa_batches 对齐的派生键（页面两处取数口径一致，
                 # 缺了会在③报告段 KeyError 崩页）
                 row["n_sample"] = len(row["sense_id_list"])
+                ids = row["sense_id_list"]
+                row["primary_coded"] = count_coded_senses(
+                    row["coder_primary_id"], ids)
+                row["second_coded"] = (count_coded_senses(
+                    row["coder_second_id"], ids)
+                    if row["coder_second_id"] else 0)
             return row
     except Exception as e:
         logger.error(f"get_iaa_batch failed: {e}")
@@ -1146,7 +1152,8 @@ def auto_bind_second_coder(batch_id: int, primary_id: int) -> Optional[int]:
             cursor.execute(
                 f"""SELECT DISTINCT coder_id FROM hcd_feature_codings
                     WHERE coder_id != %s AND sense_id IN ({placeholders})
-                    ORDER BY coder_id LIMIT 1""",
+                      AND (coder_id > 0 OR coder_id = -3)
+                    ORDER BY coder_id DESC LIMIT 1""",
                 [int(primary_id)] + ids,
             )
             cand = cursor.fetchone()

@@ -356,10 +356,15 @@ def _screening_editor_autosave() -> None:
     changed = _screening_autosave_diff(rows, snapshot)
     ok = sum(1 for sid, status, reason in changed
              if hcd_db.update_sense_judgment(sid, status, reason))
+    skipped = sum(1 for _, status, reason in changed
+                  if status == "剔除" and not reason)
     if ok:
-        ui_kit.flash(_t("已自动保存 {n} 条判定修改。",
-                        "Auto-saved {n} judgment change(s).").format(n=ok))
-        for sid, status, reason in changed[:3]:
+        msg = _t("已自动保存 {n} 条判定修改。", "Auto-saved {n} judgment change(s).").format(n=ok)
+        if skipped:
+            msg += _t("（{k} 条缺剔除原因未落库——补选原因后可再保存。）",
+                      "({k} skipped: missing reason.)").format(k=skipped)
+        ui_kit.flash(msg)
+        for sid, status, reason in changed:
             snapshot[sid] = {"status": status, "reason": reason}
     st.session_state["hcd_scr_rows_snapshot"] = snapshot
 
@@ -610,6 +615,7 @@ def _render_annotation_checklist(
                         [_t("全部", "All"), _t("仅已标注", "Annotated only"),
                          _t("仅未标注", "Unannotated only")],
                         horizontal=True, key="hcd_chk_view")
+        ai_ids = _ai_coded_ids()  # 循环外取一次（P1-5：避免 ~290 次/轮全量查询）
         rows = []
         for s in retained:
             sid = int(s["id"])
@@ -619,7 +625,7 @@ def _render_annotation_checklist(
                 "义位": f"{s['verb']}-S{s['sense_index']} {s['sense_label']}",
                 "Levin": s["levin_class"] or "",
                 "标注状态": "✅ 已标注" if done else "⬜ 未标注",
-                "AI 初始标注": "有（待审核）" if sid in _ai_coded_ids() else "—",
+                "AI 初始标注": "有（待审核）" if sid in ai_ids else "—",
             })
         if view == _t("仅已标注", "Annotated only"):
             rows = [r for r in rows if "已标注" in r["标注状态"]]
@@ -720,6 +726,9 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
 
     current = hcd_db.get_coding(sid, coder_id)
     cur_feats: Dict[str, int] = current.get("features", {})
+    # P0-1 修复：表单全部 widget key 含 coder_id——keyed widget 的 index/value
+    # 只在首注册生效，切换标注人后同一义位若沿用旧 key，radio/checkbox/备注框
+    # 仍显示上一标注人的值并可能被合并保存到新标注人名下（跨标注人污染）
     # 人工审核工作流（batch71：先 AI 标注、人工审核）——「AI 初始标注」(-3)
     # 的编码作为预填草稿载入：自身未编码的项直接预选 AI 值，自身已改的项
     # 以自身值优先；每个控件 help 附 AI 参照值。保存归当前标注人账号，
@@ -739,6 +748,11 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
     if ai_draft:
         for k, v in ai_draft.items():
             cur_feats[k] = v
+        # P1-1：keyed widget 的 index 在首注册后不再生效——AI 草稿必须直接
+        # 写 radio 的 session key 才能真正预选（随本轮渲染生效一次）
+        for k, v in ai_draft.items():
+            st.session_state[f"hcd_f_{k}_{sid}_{coder_id}"] = v
+        st.session_state.pop(f"hcd_ai_draft_{sid}", None)
         st.caption(_t(
             "🤖 AI 预填草稿已载入——请逐项审核后保存（AI 仅参考，定稿人工裁定）。",
             "AI draft loaded — review then save."))
@@ -762,7 +776,7 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
             pick = st.radio(
                 f"{feat['label']}", opt_vals,
                 format_func=lambda v: opt_desc[v], index=idx,
-                horizontal=True, help=help_text, key=f"hcd_f_{code}_{sid}")
+                horizontal=True, help=help_text, key=f"hcd_f_{code}_{sid}_{coder_id}")
             if pick is None:
                 continue  # 未标注 → 不进本次保存（部分保存）
             values[code] = int(pick)
@@ -775,7 +789,7 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
                     checked = st.checkbox(
                         sub_label,
                         value=bool(cur_feats.get(sub, 0)),
-                        key=f"hcd_f_{sub}_{sid}")
+                        key=f"hcd_f_{sub}_{sid}_{coder_id}")
                     values[sub] = 1 if checked else 0
                     if checked:
                         picked_any = True
@@ -786,7 +800,7 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
     note_default = current.get("note") or ""
     note = st.text_input(
         _t("双证据备注（OALD 与语料分歧写此）", "Dual-evidence note"),
-        value=note_default, key=f"hcd_ann_note_{sid}")
+        value=note_default, key=f"hcd_ann_note_{sid}_{coder_id}")
 
     if ai_prefilled:
         st.caption(_t(
@@ -799,7 +813,7 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
         "Items left at — are not written by this save."))
 
     if st.button(_t("保存编码（覆盖更新 + 版本留痕）", "Save coding"),
-                 key=f"hcd_btn_save_coding_{sid}", type="primary",
+                 key=f"hcd_btn_save_coding_{sid}_{coder_id}", type="primary",
                  disabled=not picked_any):
         if coding_as_other and _gate(
                 _EDITOR_PLUS, "以他人身份录入编码（代录）") is None:
@@ -1167,8 +1181,6 @@ def _matrix_rows_cached(coder_id: int, fingerprint: str) -> List[Dict[str, Any]]
 
 def _matrix_content_fingerprint(coder_id: int) -> str:
     """编码内容指纹（逐义位特征值序列 sha256；bundle/矩阵导出缓存共用）。"""
-    import hashlib
-
     rows = hcd_db.get_matrix_rows(coder_id)
     payload = [[int(r["id"]), sorted((r.get("features") or {}).items())]
                for r in rows]
@@ -1266,12 +1278,6 @@ def _matrix_coder_candidates(me: Dict[str, Any]) -> List[int]:
     return candidates
 
 
-def _pick_matrix_coder(me: Dict[str, Any]) -> Optional[int]:
-    """聚类矩阵来源标注者（兼容旧签名：取候选首位）。"""
-    candidates = _matrix_coder_candidates(me)
-    return candidates[0] if candidates else None
-
-
 def _pick_matrix_with_fallback(
         me: Dict[str, Any]) -> Tuple[Optional[int], Optional[Dict[str, Any]], str]:
     """按完整率逐候选降级选矩阵（P0-1 反向问题修复）。
@@ -1299,7 +1305,7 @@ def _pick_matrix_with_fallback(
     return best
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _build_dendro_cached(matrix: Dict[str, Any], k: int) -> Dict[str, Any]:
     """谱系树计算缓存（Gower 方阵 290×290 不随每次 rerun 重算）。"""
     return hcd_cluster.build_hcd_dendrogram(matrix, k=k)
@@ -1392,7 +1398,8 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
             "（缺 {miss}）——回「②」补标后回来。聚类按标注者 {coder} 的编码计算。",
             "Coding matrix incomplete: {done}/{total} complete ({miss} missing).",
         ).format(done=done, total=matrix["total"],
-                 miss=matrix["incomplete"], coder=coder_id))
+                 miss=matrix["incomplete"],
+                 coder=_user_name_map().get(coder_id, str(coder_id))))
         return
 
     # 信度口径横幅：α 达标是 G3 锁定的硬前置（计算/探索不拦）
@@ -2108,6 +2115,12 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
     if _gate(_REVIEWER_PLUS, "导出复现材料") is None:
         return
     coder_id, matrix, mode = _pick_matrix_with_fallback(me)
+    if mode == "none":
+        st.info(_t("平台尚无产物——先完成①导入/②标注/③信度/④聚类。"))
+        st.caption(_t(
+            "💡 想先看完整链路效果？「③ 信度核验」页有「🎬 生成演示数据」一键"
+            "预编码演示（可清除）。"))
+        return
     st.caption(_t(
         "整套试点产物备份（论文补充材料）：①义位甄别清单 ②完整标注表 "
         "③α 信度报告与抽样清单 ④Gower 矩阵/聚类输出/谱系树数据 "

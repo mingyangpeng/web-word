@@ -278,15 +278,19 @@ def _restore_session_from_cookie() -> None:
         return
     if not DB_AVAILABLE or st.session_state.get(_LOGOUT_FLASH_KEY):
         return
+    if st.session_state.get("_cookie_restore_dead"):
+        return  # P1-1 闩锁：本连接已有失败恢复——不再逐轮重放 resolve/审计
     token = _read_session_cookie()
     if not token:
         return
     user_id = session_db.resolve_session(token)
     if not user_id:
-        # P1-2 审计：无效/过期/被撤销 token 的恢复尝试留痕（盗用重放可见）
+        # P1-2 审计：无效/过期/被撤销 token 的恢复尝试留痕（盗用重放可见）；
+        # P1-1 闩锁：落失败闩——否则本连接每轮交互重放 resolve+审计洪水
         from src.users_db import _audit_login
 
         _audit_login("(cookie)", False, "cookie_restore_rejected")
+        st.session_state["_cookie_restore_dead"] = True
         return
     info = get_user_by_id(user_id)
     if not info:
@@ -294,7 +298,8 @@ def _restore_session_from_cookie() -> None:
         session_db.revoke_session(token)
         from src.users_db import _audit_login
 
-        _audit_login("(cookie)", False, "cookie_restore_user_disabled")
+        _audit_login("(cookie)", False, f"cookie_restore_user_disabled uid={user_id}")
+        st.session_state["_cookie_restore_dead"] = True
         return
     from src.users_db import _audit_login
 
@@ -303,6 +308,8 @@ def _restore_session_from_cookie() -> None:
     st.session_state[_USER_DB_BACKED_KEY] = True
     # 当前会话 token 存 session_state（登出撤销权威来源，同登录分支）
     st.session_state["_remember_token"] = token
+    # P2-5：活跃用户 cookie 与 DB 滑动续期对齐——恢复成功即重写 max-age
+    st.session_state["_pending_session_cookie"] = token
     # 恢复登录走与表单登录同一落地三分支（P2-7：上次位置优先——体验对齐；
     # 仅在 page 未设时写，用户手动切页不被劫持）
     if not st.session_state.get("page"):
@@ -346,6 +353,8 @@ def _logout() -> None:
     st.session_state[_LOGOUT_FLASH_KEY] = True
     # cookie 清除落在全清之后（旗标不进白名单——见 _PENDING_COOKIE_CLEAR_KEY 注）
     st.session_state[_PENDING_COOKIE_CLEAR_KEY] = True
+    # P1-1 闩锁：登出后同连接的恢复尝试只会撞已撤销 token——落闩防审计洪水
+    st.session_state["_cookie_restore_dead"] = True
 
 
 def _users_table_reachable() -> bool:
@@ -2003,6 +2012,9 @@ def _render_self_change_password_form(user: Dict[str, Any]) -> None:
         # batch64 会话轮换：改密瞬间撤销该用户全部记住我会话（cookie 里的
         # 旧 token 即刻失效；当前会话是表单鉴权不受影响）
         session_db.revoke_all_for_user(int(uid))
+        st.session_state.pop("_remember_token", None)  # P2-3：死 token 残留清理
+        # 本机残留的旧 token cookie 一并清（恢复链会拒绝，清了更干净）
+        st.session_state["_pending_cookie_clear"] = True
         st.sidebar.success(_t("✅ 密码已修改，下次登录请使用新密码。"))
     else:
         st.sidebar.error(_t("修改失败（数据库未写入），请重试。"))
