@@ -529,12 +529,38 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
         for p in hcd_db.HCD_CODEBOOK_PRINCIPLES:
             st.markdown(f"- {p}")
 
-    coded_ids = set(hcd_db.get_coded_sense_ids(me["id"]))
+    # 标注人上下文（batch71：多人标注切换——进度/清单/表单统一按该标注人）
+    coder_users = [u for u in list_users()
+                   if u.get("active")
+                   and (effective_six_roles(u) & _CODER_PLUS)]
+    coder_opts = [int(me["id"])] + [int(u["id"]) for u in coder_users
+                                    if int(u["id"]) != int(me["id"])]
+    coder_names = _user_name_map()
+    coder_id = st.selectbox(
+        _t("标注人", "Annotator"),
+        coder_opts,
+        format_func=lambda cid: (
+            _t("我（{name}）", "Me ({name})").format(
+                name=coder_names.get(cid, cid)) if cid == int(me["id"])
+            else coder_names.get(cid, str(cid))),
+        key="hcd_ann_coder")
+    coding_as_other = coder_id != int(me["id"])
+    if coding_as_other:
+        st.caption(_t(
+            "代录模式：本次查看/录入均归属「{name}」（保存时校验 editor+）。",
+            "Recording on behalf of {name}.").format(
+                name=coder_names.get(coder_id, coder_id)))
+
+    coded_ids = set(hcd_db.get_coded_sense_ids(coder_id))
     st.caption(_t(
-        "本人已标 {done} / {total} 个保留义位。",
-        "You have coded {done}/{total} retained senses.",
-    ).format(done=len(coded_ids), total=len(retained)))
+        "「{name}」已标 {done} / {total} 个保留义位。",
+        "{name} has coded {done}/{total} retained senses.",
+    ).format(name=coder_names.get(coder_id, coder_id),
+             done=len(coded_ids), total=len(retained)))
     st.progress(min(len(coded_ids) / max(len(retained), 1), 1.0))
+
+    # 已标注/未标注清单（batch71-cont：一眼看清进度、逐条定位）
+    _render_annotation_checklist(retained, coded_ids, coder_names)
 
     f1, f2 = st.columns(2)
     with f1:
@@ -565,9 +591,53 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
     _render_sense_card(sense)
     if _CODER_PLUS & roles:
         _render_ai_prefill(sense, me)
-        _render_coding_form(sense, me, roles)
+        _render_coding_form(sense, me, roles, coder_id)
     else:
         st.caption(_t("特征编码保存需 annotator 及以上权限（当前只读浏览）。"))
+
+
+def _render_annotation_checklist(
+        retained: List[Dict[str, Any]], coded_ids: set,
+        coder_names: Dict[int, str]) -> None:
+    """📋 已标注/未标注清单（batch71-cont：按义位列出标注状态，方便查看）。
+
+    状态按所选标注人计（✅ 已标注 / ⬜ 未标注）；附 AI 初始标注有无——
+    人工审核工作流（AI 预填→人工确认）的进度一目了然。
+    """
+    with st.expander(_t("📋 已标注 / 未标注清单", "📋 Annotated / unannotated list"),
+                      expanded=False):
+        view = st.radio(_t("查看", "View"),
+                        [_t("全部", "All"), _t("仅已标注", "Annotated only"),
+                         _t("仅未标注", "Unannotated only")],
+                        horizontal=True, key="hcd_chk_view")
+        rows = []
+        for s in retained:
+            sid = int(s["id"])
+            done = sid in coded_ids
+            rows.append({
+                "id": sid,
+                "义位": f"{s['verb']}-S{s['sense_index']} {s['sense_label']}",
+                "Levin": s["levin_class"] or "",
+                "标注状态": "✅ 已标注" if done else "⬜ 未标注",
+                "AI 初始标注": "有（待审核）" if sid in _ai_coded_ids() else "—",
+            })
+        if view == _t("仅已标注", "Annotated only"):
+            rows = [r for r in rows if "已标注" in r["标注状态"]]
+        elif view == _t("仅未标注", "Unannotated only"):
+            rows = [r for r in rows if "未标注" in r["标注状态"]]
+        st.dataframe(pd.DataFrame(rows).drop(columns=["id"]),
+                     use_container_width=True, hide_index=True)
+        n_done = sum(1 for r in rows if "已标注" in r["标注状态"])
+        st.caption(_t("共 {n} 条（已标注 {d} / 未标注 {u}）。",
+                      ).format(n=len(rows), d=n_done, u=len(rows) - n_done))
+
+
+def _ai_coded_ids() -> set:
+    """AI 初始标注（coder=-3）已覆盖的义位 id 集（fail-open 空集）。"""
+    try:
+        return set(hcd_db.get_coded_sense_ids(hcd_db.AI_CODER_ID))
+    except Exception:
+        return set()
 
 
 def _render_batch_banner(me: Dict[str, Any]) -> None:
@@ -638,48 +708,24 @@ def _render_ai_prefill(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
 
 
 def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
-                        roles: set) -> None:
-    """特征赋值表单（batch71：AI 预填 + 多人标注切换 + none 未标注选项
-    + 部分保存——勾选/手写一项即可保存，未选项留待后续）。
+                        roles: set, coder_id: int) -> None:
+    """特征赋值表单（batch71：AI 预填 + none 未标注选项 + 部分保存）。
 
-    标注人（coder）= 选择器选中的标注人（默认当前登录用户；切换他人需
-    editor+，代录纸质标注场景）；操作人（editor）恒为当前登录用户——
-    版本留痕同时记录二者（hcd_coding_versions 双列）。
+    标注人（coder）由工作台顶层选择器统一传入（多人标注切换入口——③ 信度
+    按 coder 维度比对）；代录（coder≠当前用户）需 editor+，操作人（editor）
+    恒为当前登录用户——版本留痕同时记录二者。
     """
     sid = int(sense["id"])
+    coding_as_other = coder_id != int(me["id"])
 
-    # ── 标注人切换入口（batch71：多人标注——③ 信度按 coder 维度比对）──
-    coder_users = [u for u in list_users()
-                   if u.get("active")
-                   and (effective_six_roles(u) & _CODER_PLUS)]
-    coder_names = _user_name_map()
-    options = [int(me["id"])] + [int(u["id"]) for u in coder_users
-                                 if int(u["id"]) != int(me["id"])]
-    pick_coder = st.selectbox(
-        _t("标注人（本次编码归属）", "Annotator for this coding"),
-        options,
-        format_func=lambda cid: _t("我（{name}）", "Me ({name})").format(
-            name=coder_names.get(cid, cid)) if cid == int(me["id"])
-        else coder_names.get(cid, str(cid)),
-        key=f"hcd_coder_pick_{sid}")
-    coding_as_other = pick_coder != int(me["id"])
-    if coding_as_other:
-        if _gate(_EDITOR_PLUS, "以他人身份录入编码（代录）") is None:
-            return
-        st.caption(_t(
-            "⚠️ 代录模式：编码归属「{coder}」，操作人（{me}）留痕于版本记录。",
-            "Recording on behalf of {coder}.").format(
-                coder=coder_names.get(pick_coder, pick_coder),
-                me=me.get("username")))
-
-    current = hcd_db.get_coding(sid, pick_coder)
+    current = hcd_db.get_coding(sid, coder_id)
     cur_feats: Dict[str, int] = current.get("features", {})
     # 人工审核工作流（batch71：先 AI 标注、人工审核）——「AI 初始标注」(-3)
     # 的编码作为预填草稿载入：自身未编码的项直接预选 AI 值，自身已改的项
     # 以自身值优先；每个控件 help 附 AI 参照值。保存归当前标注人账号，
     # 与 AI 版并存（③ 按 coder 比对一致性）。
     ai_feats: Dict[str, int] = {}
-    if pick_coder != hcd_db.AI_CODER_ID:
+    if coder_id != hcd_db.AI_CODER_ID:
         try:
             ai_feats = hcd_db.get_coding(sid, hcd_db.AI_CODER_ID).get(
                 "features", {})
@@ -761,7 +807,7 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
         require_role_interactive(_current_user(), allowed=_CODER_PLUS,
                                  action="特征编码保存")
         payload = {"features": values, "note": note or None}
-        if hcd_db.save_coding(sid, pick_coder, payload,
+        if hcd_db.save_coding(sid, coder_id, payload,
                               editor_id=int(me["id"]), partial=True):
             used_ai = bool(ai_draft)
             ui_kit.flash(_t(
@@ -777,7 +823,7 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
         else:
             st.error(_t("保存失败（数据库异常），请重试。", "Save failed (DB error)."))
 
-    _render_coding_versions(sense, pick_coder)
+    _render_coding_versions(sense, coder_id)
 
 
 def _render_coding_versions(sense: Dict[str, Any],
