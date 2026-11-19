@@ -34,7 +34,7 @@ xlsx 是初判事实源，平台内的人工翻转判定优先于文件（导入
 import json
 import logging
 import random
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.db_utils import _escape_like  # LIKE 通配符转义（单一实现点）
 from src.mysql_db import get_db_cursor
@@ -161,22 +161,32 @@ HCD_FEATURES: List[Dict[str, Any]] = [
                    "其带客体；sleepwalk=特殊（无意识自主，建议 2 并备注）",
     },
     {
-        "code": "A", "label": "构式论元核验（仅核验，禁止参与聚类）", "group": "核验 A",
-        "kind": "dummy", "value_type": "nominal",
-        "subs": [
-            ("A1", "A1 终点 NP 强制"),
-            ("A2", "A2 路径必须 PP 实现"),
-            ("A3", "A3 主语 Figure 严格约束"),
-        ],
-        "standard": "仅核验列，不进聚类矩阵（规避循环论证——聚类完成后用于核验句法行为）："
-                    "A1=终点论元强制（不可省略，*enter 不能裸用）；A2=路径义位必须依赖介词"
-                    "短语实现（动词本身不编码路径方向）；A3=主语有严格语义约束"
-                    "（如 waddle 限摇摆步态主体、gallop 限马/四足）",
-        "examples": "A1：1=enter、reach；0=walk（可裸用）。A2：1=wander（依赖 around/about）；"
-                    "0=leave、enter（词根编码）。A3：1=gallop、waddle、tiptoe（限人足）；"
-                    "0=move、go、travel",
-        "pitfall": "A2 与 P1/P2 交叉核验：词根路径凸显词 A2 应=0；A3 与 M1 交叉核验："
-                   "A3=1 的词 M1 应较集中",
+        "code": "A1", "label": "A1 终点 NP 强制", "group": "核验 A",
+        "kind": "value", "value_type": "nominal",
+        "options": [(1, "1 = 终点 NP 强制"), (0, "0 = 终点可选")],
+        "standard": "仅核验列，不进聚类矩阵（规避循环论证——聚类完成后用于核验"
+                    "句法行为）：1=终点论元强制（不可省略，*enter 不能裸用）；"
+                    "0=终点可选",
+        "examples": "1：enter、reach；0：walk（可裸用）",
+        "pitfall": "与 P1/P2 交叉核验：词根路径凸显词 A2 应=0",
+    },
+    {
+        "code": "A2", "label": "A2 路径必须 PP 实现", "group": "核验 A",
+        "kind": "value", "value_type": "nominal",
+        "options": [(1, "1 = 路径必须 PP 实现"), (0, "0 = 词根独立编码路径")],
+        "standard": "仅核验列：1=路径义位必须依赖介词短语实现（动词本身不编码"
+                    "路径方向）；0=动词词根可独立编码路径",
+        "examples": "1：wander（依赖 around/about）；0：leave、enter（词根编码）",
+        "pitfall": "与 P1/P2 交叉核验：词根路径凸显词 A2 应=0",
+    },
+    {
+        "code": "A3", "label": "A3 主语 Figure 严格约束", "group": "核验 A",
+        "kind": "value", "value_type": "nominal",
+        "options": [(1, "1 = Figure 严格约束"), (0, "0 = 主体开放")],
+        "standard": "仅核验列：1=主语有严格语义约束（如 waddle 限摇摆步态主体、"
+                    "gallop 限马/四足）；0=主体开放",
+        "examples": "1：gallop、waddle、tiptoe（限人足）；0：move、go、travel",
+        "pitfall": "与 M1 交叉核验：A3=1 的词 M1 应较集中",
     },
 ]
 
@@ -772,29 +782,61 @@ def _validate_payload(payload: Dict[str, Any]) -> Optional[str]:
 
 
 def save_coding(sense_id: int, coder_id: int, payload: Dict[str, Any],
-                editor_id: Optional[int] = None) -> bool:
-    """保存一条义位的完整 18 项编码（覆盖更新）+ 版本快照留痕。
+                editor_id: Optional[int] = None,
+                partial: bool = False) -> bool:
+    """保存一条义位的编码（覆盖更新）+ 版本快照留痕。
 
-    事务口径（autocommit=False）：18 行 upsert 与版本快照同事务，快照失败
+    partial=False（默认）：payload 须覆盖全部 18 项（完整保存）。
+    partial=True：features 可为子集（≥1 项）——已编码特征保留原值，仅
+    upsert 提供的项；版本快照落**合并后**的全貌（batch71：勾一个即可保存，
+    部分编码不覆盖既有值）。
+
+    事务口径（autocommit=False）：upsert 与版本快照同事务，快照失败
     整体回滚 —— 「平台留存每一条修改版本记录」不留缺口。
     """
-    err = _validate_payload(payload)
-    if err:
-        logger.warning(f"save_coding 校验失败 (sense={sense_id}): {err}")
-        return False
-    features = payload["features"]
-    note = payload.get("note") or None
-    version_payload = {"features": features, "note": note}
+    if partial:
+        features = payload.get("features")
+        if not isinstance(features, dict) or not features:
+            logger.warning("save_coding partial: 空 features")
+            return False
+        for code, v in features.items():
+            if code not in HCD_CODES:
+                logger.warning(f"save_coding partial: 未知特征码 {code}")
+                return False
+            allowed = _option_domain(code)
+            if v not in allowed:
+                logger.warning(f"save_coding partial: {code}={v} 超出选项域")
+                return False
+        existing = get_coding(sense_id, coder_id)["features"]
+        merged = dict(existing)
+        merged.update(features)
+        note = payload.get("note")
+        if "note" in payload and payload.get("note") is not None:
+            merged_note = note
+        else:
+            merged_note = get_coding_note(sense_id, coder_id)
+        version_payload = {"features": merged, "note": merged_note,
+                           "partial": True}
+        codes_to_write = {code: int(v) for code, v in features.items()}
+    else:
+        err = _validate_payload(payload)
+        if err:
+            logger.warning(f"save_coding 校验失败 (sense={sense_id}): {err}")
+            return False
+        features = payload["features"]
+        note = payload.get("note") or None
+        version_payload = {"features": features, "note": note}
+        codes_to_write = {code: int(features[code]) for code in HCD_CODES}
     try:
         with get_db_cursor(autocommit=False) as cursor:
-            for code in HCD_CODES:
+            for code, value in codes_to_write.items():
                 cursor.execute(
                     """INSERT INTO hcd_feature_codings
                        (sense_id, feature_code, value, in_clustering, coder_id)
                        VALUES (%s, %s, %s, %s, %s)
                        ON DUPLICATE KEY UPDATE value = VALUES(value),
                          in_clustering = VALUES(in_clustering)""",
-                    (int(sense_id), code, int(features[code]),
+                    (int(sense_id), code, value,
                      0 if code.startswith("A") else 1, int(coder_id)),
                 )
             cursor.execute(
@@ -808,6 +850,39 @@ def save_coding(sense_id: int, coder_id: int, payload: Dict[str, Any],
     except Exception as e:
         logger.error(f"save_coding failed (sense={sense_id}, coder={coder_id}): {e}")
         return False
+
+
+def _option_domain(code: str) -> Tuple[int, ...]:
+    """特征取值域（编码手册 options；哑变量 0/1）。"""
+    for feat in HCD_FEATURES:
+        if feat["kind"] == "value" and feat["code"] == code:
+            return tuple(v for v, _d in feat["options"])
+        if feat["kind"] == "dummy":
+            for sub, _label in feat["subs"]:
+                if sub == code:
+                    return (0, 1)
+    return (0, 1, 2)
+
+
+def get_coding_note(sense_id: int, coder_id: int) -> Optional[str]:
+    """某 (义位, 标注者) 最新版本的备注（部分保存合并用）。"""
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """SELECT payload FROM hcd_coding_versions
+                   WHERE sense_id = %s AND coder_id = %s
+                   ORDER BY id DESC LIMIT 1""",
+                (int(sense_id), int(coder_id)),
+            )
+            row = cursor.fetchone()
+            if row and row.get("payload"):
+                p = row["payload"]
+                p = json.loads(p) if isinstance(p, str) else p
+                return (p or {}).get("note")
+            return None
+    except Exception as e:
+        logger.debug(f"get_coding_note failed: {e}")
+        return None
 
 
 def get_coding(sense_id: int, coder_id: int) -> Dict[str, Any]:

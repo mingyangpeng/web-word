@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 import streamlit as st
 
-from src import hcd_cluster, hcd_db, hcd_template, ui_kit
+from src import hcd_ai, hcd_cluster, hcd_db, hcd_template, ui_kit
 from src.mysql_db import (get_corpus_schema_evidence,  # ⑥ 语料证据只读小段
                           get_corpus_schema_scores, get_corpus_word_stats)
 from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 hcd 链路）
@@ -564,7 +564,8 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
 
     _render_sense_card(sense)
     if _CODER_PLUS & roles:
-        _render_coding_form(sense, me)
+        _render_ai_prefill(sense, me)
+        _render_coding_form(sense, me, roles)
     else:
         st.caption(_t("特征编码保存需 annotator 及以上权限（当前只读浏览）。"))
 
@@ -603,38 +604,109 @@ def _render_sense_card(sense: Dict[str, Any]) -> None:
         st.caption(f"{_t('双证据备注', 'Dual-evidence note')}：{sense['dual_evidence_note']}")
 
 
-def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
-    """18 项特征赋值表单（P/M/C 六组分区 + A 仅核验组），保存 + 版本留痕。"""
-    current = hcd_db.get_coding(int(sense["id"]), int(me["id"]))
+def _render_ai_prefill(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
+    """🤖 AI 预填草稿（batch71：先 AI 标注、人工审核——减少工作量）。
+
+    调用平台已配置的 LLM 供应商按编码手册生成 18 项建议编码，写入会话
+    草稿（表单预选）；人工逐项审核/修改后保存，定稿署名标注人。AI 不可
+    用/失败 fail-open 提示，不阻塞手填主流程。
+    """
+    sid = int(sense["id"])
+    c1, _c2 = st.columns([1, 2])
+    with c1:
+        clicked = st.button("🤖 " + _t("AI 预填草稿", "AI prefill draft"),
+                            key=f"hcd_btn_ai_{sid}",
+                            help=_t("按编码手册对当前义位生成建议编码，"
+                                    "载入表单供人工逐项审核。",
+                                    "LLM suggests per codebook; you review."))
+    if not clicked:
+        return
+    with st.spinner(_t("AI 正在按编码手册预标注……", "AI pre-coding…")):
+        suggestion = hcd_ai.ai_precode_sense(sense)
+    if not suggestion:
+        st.warning(_t(
+            "AI 预填不可用（供应商未配置/调用失败/无合法建议）——请照常手填。",
+            "AI prefill unavailable — code manually."))
+        return
+    st.session_state[f"hcd_ai_draft_{sid}"] = suggestion
+    filled = len(suggestion)
+    ui_kit.flash(_t(
+        "AI 草稿已生成（{filled}/18 项合法建议）——已载入下方表单，"
+        "请逐项审核后保存。", "AI draft loaded ({filled}/18).").format(
+            filled=filled))
+    st.rerun()
+
+
+def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
+                        roles: set) -> None:
+    """特征赋值表单（batch71：AI 预填 + 多人标注切换 + none 未标注选项
+    + 部分保存——勾选/手写一项即可保存，未选项留待后续）。
+
+    标注人（coder）= 选择器选中的标注人（默认当前登录用户；切换他人需
+    editor+，代录纸质标注场景）；操作人（editor）恒为当前登录用户——
+    版本留痕同时记录二者（hcd_coding_versions 双列）。
+    """
+    sid = int(sense["id"])
+
+    # ── 标注人切换入口（batch71：多人标注——③ 信度按 coder 维度比对）──
+    coder_users = [u for u in list_users()
+                   if u.get("active")
+                   and (effective_six_roles(u) & _CODER_PLUS)]
+    coder_names = _user_name_map()
+    options = [int(me["id"])] + [int(u["id"]) for u in coder_users
+                                 if int(u["id"]) != int(me["id"])]
+    pick_coder = st.selectbox(
+        _t("标注人（本次编码归属）", "Annotator for this coding"),
+        options,
+        format_func=lambda cid: _t("我（{name}）", "Me ({name})").format(
+            name=coder_names.get(cid, cid)) if cid == int(me["id"])
+        else coder_names.get(cid, str(cid)),
+        key=f"hcd_coder_pick_{sid}")
+    coding_as_other = pick_coder != int(me["id"])
+    if coding_as_other:
+        if _gate(_EDITOR_PLUS, "以他人身份录入编码（代录）") is None:
+            return
+        st.caption(_t(
+            "⚠️ 代录模式：编码归属「{coder}」，操作人（{me}）留痕于版本记录。",
+            "Recording on behalf of {coder}.").format(
+                coder=coder_names.get(pick_coder, pick_coder),
+                me=me.get("username")))
+
+    current = hcd_db.get_coding(sid, pick_coder)
     cur_feats: Dict[str, int] = current.get("features", {})
+    # AI 草稿（本会话内有效；人工确认保存后随版本留痕清出）
+    ai_draft = st.session_state.get(f"hcd_ai_draft_{sid}") or {}
+    if ai_draft:
+        merged = dict(ai_draft)
+        merged.update({k: v for k, v in cur_feats.items()})
+        cur_feats = merged
+        st.caption(_t(
+            "🤖 AI 预填草稿已载入——请逐项审核后保存（AI 仅参考，定稿人工裁定）。",
+            "AI draft loaded — review then save."))
     values: Dict[str, int] = {}
-    missing: List[str] = []
+    picked_any = False
 
     st.markdown("---")
-    sid = int(sense["id"])
     for feat in hcd_db.HCD_FEATURES:
         code = feat["code"]
-        # 手册长文案（判定标准/示例/易错点）走 help 气泡：不给显式 en 参数
-        # ——空串在 en 态原样返回（i18n.t 的 en is not None 分支），按渐进式
-        # 回落中文
         help_text = (f"判定标准：{feat['standard']}\n\n典型示例：{feat['examples']}"
                      f"\n\n易错点：{feat['pitfall']}")
-        only_verify = (_t("（仅核验，不进聚类矩阵）", "(verification only)")
-                       if code == "A" and feat["kind"] == "value" else "")
         if feat["kind"] == "value":
-            opt_vals = [v for v, _d in feat["options"]]
+            opt_vals = [None] + [v for v, _d in feat["options"]]
             opt_desc = {v: d for v, d in feat["options"]}
-            idx = opt_vals.index(cur_feats[code]) if code in cur_feats else None
+            opt_desc[None] = "— 未标注"
+            cur = cur_feats.get(code)
+            idx = opt_vals.index(cur) if cur in opt_vals else 0  # 未标注在首位
             pick = st.radio(
-                f"{feat['label']}{only_verify}", opt_vals,
+                f"{feat['label']}", opt_vals,
                 format_func=lambda v: opt_desc[v], index=idx,
                 horizontal=True, help=help_text, key=f"hcd_f_{code}_{sid}")
             if pick is None:
-                missing.append(code)
-            else:
-                values[code] = int(pick)
-        else:  # dummy 组：组名 + 手册 caption（checkbox 各自带子标签）
-            st.markdown(f"**{feat['label']}{only_verify}**")
+                continue  # 未标注 → 不进本次保存（部分保存）
+            values[code] = int(pick)
+            picked_any = True
+        else:  # dummy 组（M1/M3 哑变量）
+            st.markdown(f"**{feat['label']}**")
             cols = st.columns(len(feat["subs"]))
             for col, (sub, sub_label) in zip(cols, feat["subs"]):
                 with col:
@@ -643,52 +715,55 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
                         value=bool(cur_feats.get(sub, 0)),
                         key=f"hcd_f_{sub}_{sid}")
                     values[sub] = 1 if checked else 0
+                    if checked:
+                        picked_any = True
             st.caption(_t(f"可多选。判定标准：{feat['standard']}｜"
                           f"易错点：{feat['pitfall']}"))
         st.markdown("")
-
-    if missing:
-        st.info(_t(
-            "尚有 {n} 项量级特征未选（{codes}）——全部赋值后才能保存。",
-            "{n} graded feature(s) unselected ({codes}) — required before saving.",
-        ).format(n=len(missing), codes=", ".join(missing)))
 
     note_default = current.get("note") or ""
     note = st.text_input(
         _t("双证据备注（OALD 与语料分歧写此）", "Dual-evidence note"),
         value=note_default, key=f"hcd_ann_note_{sid}")
 
-    for group_name, codes in (("M1 主体", ["M1a", "M1b", "M1c", "M1d"]),
-                              ("M3 介质", ["M3a", "M3b", "M3c", "M3d"])):
-        if not any(values.get(c) for c in codes):
-            st.info(_t(
-                "{group} 至少勾选一项（典型主体/介质；全部不适用时请备注说明）。",
-                "At least one checkbox required for {group}.",
-            ).format(group=group_name))
-            missing.append(group_name)
+    st.caption(_t(
+        "「— 未标注」的项不写入本次保存（留待后续补标）；已编码项不受影响。"
+        "勾选/填写任意一项即可点保存。",
+        "Items left at — are not written by this save."))
 
     if st.button(_t("保存编码（覆盖更新 + 版本留痕）", "Save coding"),
                  key=f"hcd_btn_save_coding_{sid}", type="primary",
-                 disabled=bool(missing)):
-        if _gate(_CODER_PLUS, "特征编码保存") is None:
+                 disabled=not picked_any):
+        if coding_as_other and _gate(
+                _EDITOR_PLUS, "以他人身份录入编码（代录）") is None:
             return
+        require_role_interactive(_current_user(), allowed=_CODER_PLUS,
+                                 action="特征编码保存")
         payload = {"features": values, "note": note or None}
-        if hcd_db.save_coding(int(sense["id"]), int(me["id"]), payload,
-                              editor_id=int(me["id"])):
+        if hcd_db.save_coding(sid, pick_coder, payload,
+                              editor_id=int(me["id"]), partial=True):
+            used_ai = bool(ai_draft)
             ui_kit.flash(_t(
-                "编码已保存（{verb} 义项{idx}）：18 项写入 + 版本快照留痕。",
-                "Coding saved for {verb} sense {idx}: 18 features + version snapshot.",
-            ).format(verb=sense["verb"], idx=sense["sense_index"]))
+                "编码已保存（{verb} 义项{idx}）：{n} 项写入 + 版本快照留痕"
+                "{ai}。",
+                "Coding saved: {n} features + version snapshot.{ai}").format(
+                    verb=sense["verb"], idx=sense["sense_index"],
+                    n=len(values),
+                    ai=_t("（AI 预填人工确认）", " (AI prefill confirmed)")
+                    if used_ai else ""))
+            st.session_state.pop(f"hcd_ai_draft_{sid}", None)
             st.rerun()
         else:
             st.error(_t("保存失败（数据库异常），请重试。", "Save failed (DB error)."))
 
-    _render_coding_versions(sense, me)
+    _render_coding_versions(sense, pick_coder)
 
 
-def _render_coding_versions(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
-    """当前义位、当前标注者的版本留痕列表（编辑人名经 users 列表解析）。"""
-    versions = hcd_db.list_coding_versions(int(sense["id"]), int(me["id"]))
+def _render_coding_versions(sense: Dict[str, Any],
+                            coder_id: Optional[int] = None) -> None:
+    """当前义位的版本留痕列表（编辑人名经 users 列表解析）。"""
+    versions = hcd_db.list_coding_versions(int(sense["id"]),
+                                           int(coder_id or 0))
     if not versions:
         return
     name_by_id = {int(u["id"]): u["username"] for u in list_users()}

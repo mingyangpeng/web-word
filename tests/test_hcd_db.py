@@ -94,9 +94,8 @@ class TestFeatureConstants:
             if feat["kind"] == "value":
                 assert feat["options"], feat["code"]
             else:
-                # M1/M3 哑变量 4 选，A 组核验 3 项
-                assert len(feat["subs"]) == (3 if feat["code"] == "A" else 4), \
-                    feat["code"]
+                # batch71：A1-A3 独立单选（value 化）；哑变量仅剩 M1/M3（4 选）
+                assert len(feat["subs"]) == 4, feat["code"]
 
     def test_value_types(self):
         assert hcd_db.HCD_FEATURE_TYPE["P4"] == "ordinal"
