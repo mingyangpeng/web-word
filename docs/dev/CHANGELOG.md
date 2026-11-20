@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2026-11-20 · 批次 85：④ 谱系树 ClusterWarning 消除（用户实测日志巡视）
+
+- 8502 运行日志每次渲染④谱系树都刷 scipy ClusterWarning「suspiciously like an uncondensed distance matrix」——根因：plotly create_dendrogram 收**方阵**直传（distfun 恒等），scipy linkage 对「对称空心方阵」告警并自动压缩兜底（图形结果正确但告警刷屏）；改为显式 squareform 压缩后传入（distfun 恒等收紧缩向量，语义无歧义），压缩路径 warnings-simplefilter('error') 实证零告警
+- 全量 **3345 passed / 0 failed**（持平——渲染管线参数修正）
+
 ## 2026-11-20 · 批次 84：② 标注工作台五项交互（用户实测反馈）
 
 - **清单筛选带数量**：「全部/仅已标注/仅未标注」每档标注当前条数（如 仅已标注（9））——按所选标注人实时计

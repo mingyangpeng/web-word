@@ -1454,9 +1454,15 @@ def _render_hcd_dendrogram(dendro: Dict[str, Any]) -> None:
 
     k = dendro.get("k")
     cut = dendro.get("cut_height")
+    # batch85：显式 squareform 压缩后再传 plotly——此前方阵直传靠 scipy
+    # 对「对称空心方阵」的自动压缩兜底，每次渲染刷 ClusterWarning
+    # （uncondensed distance matrix）；distfun 恒等收紧缩向量即无歧义
+    from scipy.spatial.distance import squareform
+
+    cond = squareform(np.asarray(dendro["distance_matrix"], dtype=float))
     fig = create_dendrogram(
-        np.asarray(dendro["distance_matrix"], dtype=float),
-        distfun=lambda x: np.asarray(x),  # 方阵直传（plotly distfun 收紧缩向量）
+        cond,
+        distfun=lambda x: np.asarray(x),
         linkagefun=_hcd_linkage_fun,
         labels=dendro["labels"],
         color_threshold=cut,
