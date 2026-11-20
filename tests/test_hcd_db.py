@@ -725,3 +725,76 @@ class TestNextUncodedLabel:
         from src.hcd_platform_page import _next_uncoded_label
         label = _next_uncoded_label(ids["bound"], 7, "51.3.2 跑跳类")
         assert label == self._label("amble", ids)
+
+
+# ============================================
+# batch89：自定义特征扩展（hcd_feature_options 单行表 + 选项域并入）
+# ============================================
+
+class TestCustomOptions:
+    """自定义扩展读写 + 取值域并入（沙箱库全链）。"""
+
+    def test_save_load_roundtrip_and_domain_merge(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        # 初始 fail-open：无行时空结构
+        assert hcd_db.custom_feature_ext() == {}
+        assert 3 not in hcd_db._option_domain("P4")
+        # 写：M1 加子项 M1e + P4 加档位 3
+        payload = {
+            "subs": {"M1": [{"code": "M1e", "label": "M1e 主体 = 机器人"}]},
+            "options": {"P4": [{"value": 3, "desc": "3 = 斜向"}]},
+        }
+        assert hcd_db.save_custom_options(payload, 1) is True
+        ext = hcd_db.custom_feature_ext()
+        assert ext["subs"]["M1"][0]["code"] == "M1e"
+        # 选项域并入：radio 档位 3 放行；内置域仍在
+        dom = hcd_db._option_domain("P4")
+        assert 3 in dom and 2 in dom and 0 in dom
+        assert hcd_db._option_domain("M1e") == (0, 1)  # 自定义子项恒 0/1
+
+    def test_effective_features_view_appends(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.save_custom_options({
+            "subs": {"M1": [{"code": "M1e", "label": "M1e 主体 = 机器人"}]},
+            "options": {"P4": [{"value": 3, "desc": "3 = 斜向"}]},
+        }, 1)
+        view = hcd_db.effective_hcd_features()
+        m1 = next(f for f in view if f["code"] == "M1")
+        assert [c for c, _lbl in m1["subs"]] == ["M1a", "M1b", "M1c", "M1d",
+                                                 "M1e"]
+        p4 = next(f for f in view if f["code"] == "P4")
+        assert [v for v, _d in p4["options"]] == [2, 1, 0, 3]
+        # 内置常量本体不动（单一事实源契约）
+        m1_base = next(f for f in hcd_db.HCD_FEATURES if f["code"] == "M1")
+        assert [c for c, _lbl in m1_base["subs"]] == ["M1a", "M1b", "M1c",
+                                                      "M1d"]
+
+    def test_partial_save_custom_code_and_level(self, hcd_sandbox):
+        """partial 通道放行自定义码/档位（save_coding 集成）。"""
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("walk", "1", "步行义")])
+        sid = int(hcd_db.list_senses()[0]["id"])
+        hcd_db.save_custom_options({
+            "subs": {"M1": [{"code": "M1e", "label": "M1e 主体 = 机器人"}]},
+            "options": {"P4": [{"value": 3, "desc": "3 = 斜向"}]},
+        }, 1)
+        assert hcd_db.save_coding(
+            sid, 9, {"features": {"M1e": 1, "P4": 3}}, partial=True) is True
+        feats = hcd_db.get_coding(sid, 9)["features"]
+        assert feats["M1e"] == 1 and feats["P4"] == 3
+        # 语义外取值仍拒：M1e=2 / P4=9 都不在域内
+        assert hcd_db.save_coding(
+            sid, 9, {"features": {"M1e": 2}}, partial=True) is False
+        assert hcd_db.save_coding(
+            sid, 9, {"features": {"P4": 9}}, partial=True) is False
+
+    def test_feature_code_width_migration(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        with db.get_db_cursor() as cur:
+            cur.execute(
+                """SELECT CHARACTER_MAXIMUM_LENGTH AS len
+                   FROM information_schema.columns
+                   WHERE table_schema = DATABASE()
+                     AND table_name = 'hcd_feature_codings'
+                     AND column_name = 'feature_code'""")
+            assert int(cur.fetchone()["len"]) >= 16

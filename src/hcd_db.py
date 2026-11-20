@@ -222,8 +222,40 @@ HCD_CODEBOOK_PRINCIPLES = [
 ]
 
 # ============================================
+# 自定义特征扩展（batch89：编码手册 18 项不够时标注人可补录）
+# ============================================
+# 存 hcd_feature_options（单行 JSON）：{"subs": {"M1": [{"code","label",...}]}}
+# ——哑变量组加子项（M1e 主体=机器人）与 radio 加档位（P4=3 斜向）统一落
+# 这里；取值仍走 0/1/2（hcd_feature_codings.value TINYINT 不动），α/Gower
+# 侧经 effective_hcd_feature_type 派生取值域即可参与，无需改列。
+
+_OPTIONS_KEY = "hcd_feature_options_v1"
+
+
+def _migrate_feature_code_width(cursor) -> None:
+    """存量库 feature_code VARCHAR(8)→16（自定义子项码如 M1e/R1 同宽；幂等）。"""
+    cursor.execute(
+        """SELECT CHARACTER_MAXIMUM_LENGTH AS len FROM information_schema.columns
+           WHERE table_schema = DATABASE() AND table_name = 'hcd_feature_codings'
+             AND column_name = 'feature_code'""")
+    row = cursor.fetchone()
+    if row and int(row["len"] or 0) < 16:
+        cursor.execute(
+            "ALTER TABLE hcd_feature_codings MODIFY feature_code VARCHAR(16) NOT NULL")
+        logger.info("hcd_feature_codings.feature_code 迁移 8→16（自定义特征码）")
+
+
+# ============================================
 # 建表 SQL（模块自持，register_tables 挂入 mysql_db.CREATE_TABLES_SQL）
 # ============================================
+
+_HCD_OPTIONS_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS hcd_feature_options (
+        id TINYINT UNSIGNED PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+        payload JSON NOT NULL COMMENT '{"subs": {"M1": [...]}, "options": {"P4": [...]}}',
+        updated_by INT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
 
 HCD_TABLES_SQL = [
     """CREATE TABLE IF NOT EXISTS hcd_senses (
@@ -366,6 +398,9 @@ HCD_TABLES_SQL = [
         CONSTRAINT fk_hcd_cluster_members_sense FOREIGN KEY (sense_id)
             REFERENCES hcd_senses(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    # batch89：编码手册自定义扩展（单行表——全平台一份选项集）
+    _HCD_OPTIONS_TABLE_SQL,
 ]
 
 
@@ -384,6 +419,7 @@ def ensure_hcd_tables() -> bool:
             for sql in HCD_TABLES_SQL:
                 cursor.execute(sql)
             _migrate_reject_reason_width(cursor)
+            _migrate_feature_code_width(cursor)
         _TABLES_ENSURED = True
         return True
     except Exception as e:
@@ -572,10 +608,16 @@ def senses_state_fingerprint() -> str:
 def list_senses(status: Optional[str] = None, levin: Optional[str] = None,
                 keyword: Optional[str] = None,
                 limit: int = 2000) -> List[Dict[str, Any]]:
-    """义位池明细（甄别工作台；按词目+义项号稳定排序）。"""
+    """义位池明细（甄别工作台；按词目+义项号稳定排序）。
+
+    batch88：SELECT 补 import_batch_id / created_at / updated_at 三列——
+    ① 页「义位池分表导出」原始数据页需全字段镜像；增量键对既有消费方
+    （显式按键取列）无影响。
+    """
     sql = ("SELECT id, verb, levin_class, sense_index, sense_label, definition, "
            "example, status, reject_reason, membership, membership_note, "
-           "dual_evidence_note, source FROM hcd_senses WHERE 1=1")
+           "dual_evidence_note, source, import_batch_id, created_at, updated_at "
+           "FROM hcd_senses WHERE 1=1")
     params: List[Any] = []
     if status:
         sql += " AND status = %s"
@@ -614,6 +656,22 @@ def get_sense(sense_id: int) -> Optional[Dict[str, Any]]:
     except Exception as e:
         logger.error(f"get_sense failed: {e}")
         return None
+
+
+def list_all_coded_sense_ids() -> List[int]:
+    """任意标注者（含 AI/演示）已落过编码的义位 id 清单（fail-open []）。
+
+    batch88：① 页「义位池分表导出」未处理页口径——保留义位中尚无任何人
+    落码的行即未处理（与 get_coded_sense_ids 的单人口径区分）。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT DISTINCT sense_id FROM hcd_feature_codings")
+            return [int(r["sense_id"]) for r in cursor.fetchall()]
+    except Exception as e:
+        logger.debug(f"list_all_coded_sense_ids failed: {e}")
+        return []
 
 
 def get_senses_by_ids(ids: List[int]) -> List[Dict[str, Any]]:
@@ -806,6 +864,9 @@ def _validate_payload(payload: Dict[str, Any]) -> Optional[str]:
     payload 形如 {"features": {P1: 1, ...}, "note": "..."}；features 必须恰好
     覆盖 18 项，取值须落在该特征的编码手册选项域内（如 P1 只收 0/1，
     P4/P5/M2/C1 收 0/1/2 —— 比笼统 0-2 更严，杜绝语义外取值）。
+    batch89：取值域经 _option_domain 并入自定义扩展（自定义档位/子项放行），
+    但**合法码集仍以 HCD_CODES 为准**——HCD_CODES 未含自定义码，全量保存
+    （须 18 项齐全）不收自定义项；自定义项走 partial 通道（页面实际路径）。
     返回错误说明或 None。
     """
     allowed: Dict[str, tuple] = {}
@@ -825,7 +886,7 @@ def _validate_payload(payload: Dict[str, Any]) -> Optional[str]:
         v = features[code]
         if not isinstance(v, int) or isinstance(v, bool):
             return f"特征 {code} 取值非法: {v!r}"
-        if v not in allowed.get(code, (0, 1, 2)):
+        if v not in _option_domain(code):
             return f"特征 {code} 取值超出编码手册选项域: {v!r}"
     for code in features:
         if code not in HCD_CODES:
@@ -855,7 +916,8 @@ def save_coding(sense_id: int, coder_id: int, payload: Dict[str, Any],
             logger.warning("save_coding partial: 空 features")
             return False
         for code, v in features.items():
-            if code not in HCD_CODES:
+            if code not in HCD_CODES and code not in _custom_sub_codes() \
+                    and not _is_custom_option_value(code, v):
                 logger.warning(f"save_coding partial: 未知特征码 {code}")
                 return False
             # batch75 H4：类型闸与全量通道（_validate_payload）同一纪律——
@@ -939,15 +1001,121 @@ def clear_coding(sense_id: int, coder_id: int) -> bool:
 
 
 def _option_domain(code: str) -> Tuple[int, ...]:
-    """特征取值域（编码手册 options；哑变量 0/1）。"""
+    """特征取值域（编码手册 options；哑变量 0/1）。
+
+    batch89：并入 hcd_feature_options 自定义扩展——哑变量组自定义子项仍
+    0/1；radio 自定义档位（整数）并入取值域。读表失败（表未建/库降级）
+    只用内置域，fail-open。
+    """
     for feat in HCD_FEATURES:
         if feat["kind"] == "value" and feat["code"] == code:
-            return tuple(v for v, _d in feat["options"])
+            base = tuple(v for v, _d in feat["options"])
+            extra = tuple(int(o["value"]) for o in _load_custom_options()
+                          .get("options", {}).get(code, [])
+                          if isinstance(o.get("value"), int)
+                          and not isinstance(o.get("value"), bool))
+            return base + tuple(v for v in extra if v not in base)
         if feat["kind"] == "dummy":
             for sub, _label in feat["subs"]:
                 if sub == code:
                     return (0, 1)
+    if code in _custom_sub_codes():
+        return (0, 1)  # 自定义哑变量子项恒 0/1
     return (0, 1, 2)
+
+
+def _load_custom_options() -> Dict[str, Any]:
+    """读 hcd_feature_options 单行 payload（fail-open 空结构）。
+
+    payload 形如 {"subs": {"M1": [{"code": "M1e", "label": "M1e 主体 = 机器人",
+    "standard": "...", "examples": "..."}]}, "options": {"P4": [{"value": 3,
+    "desc": "3 = 斜向"}]}}。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute("SELECT payload FROM hcd_feature_options WHERE id = 1")
+            row = cursor.fetchone()
+            p = (row or {}).get("payload")
+            p = json.loads(p) if isinstance(p, str) else (p or {})
+            return p if isinstance(p, dict) else {}
+    except Exception as e:
+        logger.debug(f"load_custom_options failed: {e}")
+        return {}
+
+
+def save_custom_options(payload: Dict[str, Any],
+                        updated_by: Optional[int]) -> bool:
+    """覆盖写自定义扩展（调用方先校验；单行 upsert，事务自带）。"""
+    try:
+        with get_db_cursor(autocommit=False) as cursor:
+            cursor.execute(
+                """INSERT INTO hcd_feature_options (id, payload, updated_by)
+                   VALUES (1, %s, %s)
+                   ON DUPLICATE KEY UPDATE payload = VALUES(payload),
+                     updated_by = VALUES(updated_by)""",
+                (json.dumps(payload, ensure_ascii=False), updated_by),
+            )
+        return True
+    except Exception as e:
+        logger.error(f"save_custom_options failed: {e}")
+        return False
+
+
+def _custom_sub_codes() -> Dict[str, str]:
+    """自定义哑变量子项 {code: label}（跨组合并；fail-open 空表）。"""
+    out: Dict[str, str] = {}
+    for _group, subs in _load_custom_options().get("subs", {}).items():
+        for s in subs:
+            code = str(s.get("code") or "").strip()
+            if code:
+                out[code] = str(s.get("label") or code)
+    return out
+
+
+def _is_custom_option_value(code: str, v: int) -> bool:
+    """code 是自定义了档位的 radio 特征且 v 是自定义档位值（partial 闸用）。"""
+    for o in _load_custom_options().get("options", {}).get(code, []):
+        if isinstance(o.get("value"), int) and not isinstance(o.get("value"), bool) \
+                and o["value"] == v:
+            return True
+    return False
+
+
+def custom_feature_ext() -> Dict[str, Any]:
+    """自定义扩展全量读面（页面渲染与导出共用；fail-open 空结构）。"""
+    return _load_custom_options()
+
+
+def effective_hcd_features() -> List[Dict[str, Any]]:
+    """内置编码手册 + 自定义扩展合成视图（标注表单渲染单一事实源）。
+
+    哑变量组：自定义子项追加进 subs（label 缺省取码名）；radio 特征：
+    自定义档位追加进 options。**不改动 HCD_FEATURES 本体**（模块常量为
+    内置口径的单一事实源，α/Gower 内置 15/18 列契约不变——自定义项是否
+    进矩阵由 in_clustering 落库值决定，与内置 A 列同机制）。
+    """
+    ext = _load_custom_options()
+    if not ext:
+        return HCD_FEATURES
+    merged: List[Dict[str, Any]] = []
+    custom_subs = ext.get("subs", {})
+    custom_opts = ext.get("options", {})
+    for feat in HCD_FEATURES:
+        f = dict(feat)
+        if f["kind"] == "dummy" and f["code"] in custom_subs:
+            f["subs"] = list(f["subs"]) + [
+                (str(s["code"]),
+                 str(s.get("label") or s["code"]))
+                for s in custom_subs[f["code"]]
+                if isinstance(s.get("code"), str) and s["code"]]
+        elif f["kind"] == "value" and f["code"] in custom_opts:
+            f["options"] = list(f["options"]) + [
+                (int(o["value"]), str(o.get("desc") or str(o["value"])))
+                for o in custom_opts[f["code"]]
+                if isinstance(o.get("value"), int)
+                and not isinstance(o.get("value"), bool)]
+        merged.append(f)
+    return merged
 
 
 def get_coding_note(sense_id: int, coder_id: int) -> Optional[str]:

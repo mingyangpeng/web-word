@@ -301,6 +301,54 @@ def parse_coding_workbook(data: bytes) -> Dict[str, Any]:
     return out
 
 
+# d2 甄别结果 xlsx 的辅助 sheet（原始数据导出页的镜像对象；名称包含匹配
+# ——与 parse_screening_workbook 的 sheet 定位口径一致，防表名微调失配）
+_RAW_SHEET_FRAGMENTS = (
+    "统计与甄别说明", "enTenTen21核查计划", "整词语料复核",
+    "义位归属标注明细", "语料核查统计", "弱路径率九词复核", "整词淘汰清单",
+)
+
+
+def extract_raw_sheets(data: bytes) -> Dict[str, List[List[str]]]:
+    """d2 甄别结果 xlsx 的辅助 sheet 原样镜像（纯函数，零 DB）。
+
+    batch88：① 页「义位池分表导出」原始数据页数据源——统计与甄别说明 /
+    enTenTen21核查计划 / 整词淘汰清单等 7 个辅助 sheet 逐格字符串化镜像
+    （数据行+标题行都保留，Excel 展示口径不丢上下文）；主清单两 sheet
+    （保留/剔除义位清单）不镜像——它们已导入 hcd_senses，由平台侧分表页
+    输出。文件无法解析或无匹配 sheet 返回 {}（调用方降级为空页+说明）。
+
+    Returns:
+        {sheet 名: [[单元格字符串, ...], ...]}——每个 sheet 全行镜像（空行
+        保留原位，列数取该表最大列宽补齐空串）。
+    """
+    out: Dict[str, List[List[str]]] = {}
+    try:
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception:
+        return out
+    try:
+        for name in wb.sheetnames:
+            if not any(frag in name for frag in _RAW_SHEET_FRAGMENTS):
+                continue
+            ws = wb[name]
+            rows: List[List[str]] = []
+            for row in ws.iter_rows(values_only=True):
+                cells = [_cell(c) for c in row]
+                # 尾部全空列裁边（Excel 只读模式的 max_column 可能虚宽）
+                while cells and not cells[-1]:
+                    cells.pop()
+                rows.append(cells)
+            # 尾部全空行裁边
+            while rows and not any(rows[-1]):
+                rows.pop()
+            if rows:
+                out[name] = rows
+    finally:
+        wb.close()
+    return _pad_rows(out)
+
+
 def detect_kind(data: bytes) -> Optional[str]:
     """按 sheet 名自动识别文件类型：screening / coding / None（都不匹配）。"""
     try:
@@ -316,3 +364,12 @@ def detect_kind(data: bytes) -> Optional[str]:
     if any("语义特征标注编码表" in n for n in names):
         return "coding"
     return None
+
+
+def _pad_rows(raw: Dict[str, List[List[str]]]) -> Dict[str, List[List[str]]]:
+    """镜像行集列数补齐到同 sheet 内最大列宽（DataFrame 矩形化前置）。"""
+    for name, rows in raw.items():
+        width = max((len(r) for r in rows), default=0)
+        for r in rows:
+            r.extend([""] * (width - len(r)))
+    return raw

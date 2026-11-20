@@ -46,7 +46,8 @@ from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 h
 from src.db_utils import current_user as _current_user
 from src.design_system import HEADER_H1, HEADER_H3, get_badge_html
 from src.guards import require_role_interactive
-from src.hcd_import import parse_coding_workbook, parse_screening_workbook
+from src.hcd_import import (extract_raw_sheets, parse_coding_workbook,
+                            parse_screening_workbook)
 from src.i18n import t as _t
 from src.users_db import NEW_ROLES, effective_six_roles, list_users
 
@@ -64,6 +65,119 @@ _REVISE_ROLES = {"editor", "reviewer", "dict_admin"}
 
 # 甄别工作台显示列（释义截断展示，完整内容在义位卡/导出里）
 _SCREENING_DEF_MAX = 60
+
+# batch88：义位池分表导出——分表页序 + 原始数据页（d2 辅助 sheet 镜像）
+_POOL_EXPORT_SHEETS = ("保留", "剔除", "未处理", "原始数据")
+
+
+def _pool_export_row(r: Dict[str, Any]) -> Dict[str, Any]:
+    """义位池导出统一行构型（保留/剔除/未处理三页共用；全字段不截断）。"""
+    return {
+        "ID": int(r["id"]), "词目": r["verb"],
+        "Levin 类别": r["levin_class"] or "",
+        "义项号": r["sense_index"], "义位标签": r["sense_label"],
+        "OALD10 释义": r["definition"] or "",
+        "OALD10 典型例句": r["example"] or "",
+        "状态": r["status"], "剔除原因": r["reject_reason"] or "",
+        "原型/边界成员": r["membership"] or "",
+        "原型/边界说明": r["membership_note"] or "",
+        "双证据备注": r["dual_evidence_note"] or "",
+        "来源": r.get("source") or "",
+    }
+
+
+def _pool_export_sheet_rows(
+        senses: List[Dict[str, Any]],
+        coded_any_ids: set) -> Dict[str, List[Dict[str, Any]]]:
+    """按导出页切分义位池行集（纯函数，供沙箱测试锚定口径）。
+
+    切分：保留 / 剔除 / 未处理 = 保留但任何标注者（含 AI/演示）均未落码。
+    原始数据页由 extract_raw_sheets 镜像 d2 辅助 sheet（含标题行），不经
+    本函数。各页保持 list_senses 的词目+义项号稳定排序。
+    """
+    retained = [r for r in senses if r["status"] == "保留"]
+    rejected = [r for r in senses if r["status"] == "剔除"]
+    pending = [r for r in retained if int(r["id"]) not in coded_any_ids]
+    return {
+        "保留": [_pool_export_row(r) for r in retained],
+        "剔除": [_pool_export_row(r) for r in rejected],
+        "未处理": [_pool_export_row(r) for r in pending],
+    }
+
+
+def _pool_export_xlsx(senses: List[Dict[str, Any]], coded_any_ids: set,
+                      raw_sheets: Dict[str, List[List[str]]]) -> bytes:
+    """义位池分表导出 xlsx 序列化（单文件四页 + 原始数据页组）。
+
+    页序 = _POOL_EXPORT_SHEETS；原始数据页组按 d2 文件 sheet 顺序展开
+    （每 sheet 一页，整表镜像含标题行）。各分表页保持 list_senses 的
+    词目+义项号稳定排序。
+    """
+    split = _pool_export_sheet_rows(senses, coded_any_ids)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        for name in _POOL_EXPORT_SHEETS:
+            if name == "原始数据":
+                for sheet, rows in raw_sheets.items():
+                    pd.DataFrame(rows).to_excel(
+                        writer, sheet_name=sheet[:31], index=False,
+                        header=False)
+                continue
+            pd.DataFrame(split[name]).to_excel(
+                writer, sheet_name=name, index=False)
+    return buf.getvalue()
+
+
+# batch89：② 标注工作台分表导出——页序（全部 / 已标注 / 未标注，按所选标注人）
+_ANN_EXPORT_SHEETS = ("全部", "已标注", "未标注")
+
+
+def _ann_export_row(i: int, s: Dict[str, Any], feats: Dict[str, int],
+                    note: Optional[str], coder_name: str) -> Dict[str, Any]:
+    """标注表导出统一行构型（全部/已标注/未标注三页共用；与最终特征矩阵
+    列序一致——前 7 元数据列 + 18 编码列 + 备注/标注人，未编码特征留空）。"""
+    return {
+        "序号": i, "词目": s["verb"], "Levin 类别": s["levin_class"] or "",
+        "OALD10 义项号": s["sense_index"], "义位标签": s["sense_label"],
+        "OALD10 释义": s["definition"] or "",
+        "OALD10 典型例句": s["example"] or "",
+        **{c: feats.get(c) for c in hcd_db.HCD_CODES},
+        "双证据备注": note or "",
+        "标注者": coder_name,
+    }
+
+
+def _ann_export_sheet_rows(
+        matrix_rows: List[Dict[str, Any]],
+        coder_name: str) -> Dict[str, List[Dict[str, Any]]]:
+    """按导出页切分标注矩阵行集（纯函数，沙箱测试锚定口径）。
+
+    matrix_rows = get_matrix_rows(coder_id)（保留义位 × 已编码特征宽表）。
+    已标注 = features 含任意 HCD_CODES 码（与清单 ✅ 口径一致：任一特征
+    落码即算已标——部分编码也在已标注页，未标注页只剩从未落码的义位）。
+    """
+    all_rows: List[Dict[str, Any]] = []
+    coded: List[Dict[str, Any]] = []
+    uncoded: List[Dict[str, Any]] = []
+    for i, r in enumerate(matrix_rows, start=1):
+        feats = r.get("features") or {}
+        row = _ann_export_row(i, r, feats, r.get("coding_note"), coder_name)
+        all_rows.append(row)
+        (coded if any(c in feats for c in hcd_db.HCD_CODES)
+         else uncoded).append(row)
+    return {"全部": all_rows, "已标注": coded, "未标注": uncoded}
+
+
+def _ann_export_xlsx(matrix_rows: List[Dict[str, Any]],
+                     coder_name: str) -> bytes:
+    """标注表分表导出 xlsx 序列化（单文件三页，页序 = _ANN_EXPORT_SHEETS）。"""
+    split = _ann_export_sheet_rows(matrix_rows, coder_name)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        for name in _ANN_EXPORT_SHEETS:
+            pd.DataFrame(split[name]).to_excel(
+                writer, sheet_name=name, index=False)
+    return buf.getvalue()
 
 
 def _user_name_map() -> Dict[int, str]:
@@ -200,6 +314,8 @@ def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
             "Sense pool is empty — an admin should import the d2 screening xlsx below.",
         ))
 
+    _render_pool_export(roles, stats)
+
     if _ADMIN_ROLES & roles:
         _render_import_section()
     else:
@@ -207,6 +323,65 @@ def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
 
     st.markdown("---")
     _render_screening_workbench(roles)
+
+
+def _render_pool_export(roles: set, stats: Dict[str, int]) -> None:
+    """义位池分表导出（batch88）：单 xlsx 四页组——保留 / 剔除 / 未处理 /
+    原始数据（d2 辅助 sheet 原样镜像）。
+
+    未处理口径：保留义位中尚无任何标注者落码的行（含 AI/演示落码——演示
+    编码占位也算已处理，与页面「已有人落码」metrics 同口径）；剔除义位
+    不进未处理（已裁定）。数据源=平台库（含平台内人工判定/翻转），非文件
+    回放；原始数据页仅当本轮会话上传过甄别文件时可用（文件字节不落库，
+    无历史可回放——如实降级）。
+    """
+    if stats["total"] == 0:
+        return
+    with st.expander(f"📤 {_t('义位池分表导出（xlsx）', 'Pool export by sheet')}",
+                     expanded=False):
+        st.caption(_t(
+            "单文件四页组：保留 / 剔除 / 未处理（保留但尚无任何人落码，"
+            "标注工作队列剩余）/ 原始数据（d2 甄别结果辅助 sheet 原样镜像："
+            "统计说明/语料核查/整词淘汰/归属明细等）。前两页数据取自平台库"
+            "（含平台内人工判定），非文件回放。",
+            "One xlsx with sheet groups: retained / rejected / pending "
+            "(retained but uncoded by anyone) / raw mirror of d2 auxiliary "
+            "sheets. Judgment sheets read from the platform DB.",
+        ))
+        up = st.file_uploader(
+            _t("上传 d2 甄别结果 xlsx（仅原始数据页需要——原样镜像其辅助 "
+               "sheet，不写库）",
+               "Upload the d2 screening xlsx (raw-sheet mirror only; nothing "
+               "is written to the DB)"),
+            type=["xlsx"], key="hcd_up_pool_export")
+        raw_sheets: Dict[str, List[List[str]]] = {}
+        if up is not None:
+            raw_sheets = extract_raw_sheets(up.getvalue())
+            if not raw_sheets:
+                st.warning(_t(
+                    "该文件不含可镜像的辅助 sheet（需 d2 第二阶段义位甄别"
+                    "结果.xlsx）；仍可导出前三页。",
+                    "No mirrorable auxiliary sheets found; the three "
+                    "judgment sheets still export."))
+
+        rows = hcd_db.list_senses(limit=5000)
+        if not rows:
+            st.info(_t("义位池为空，无可导出数据。", "Empty pool."))
+            return
+        coded_any_ids = set(hcd_db.list_all_coded_sense_ids())
+        data = _pool_export_xlsx(rows, coded_any_ids, raw_sheets)
+        split = _pool_export_sheet_rows(rows, coded_any_ids)
+        st.download_button(
+            _t("下载义位池分表导出（xlsx）", "Download pool export (xlsx)")
+            + f"（保留 {len(split['保留'])} / 剔除 {len(split['剔除'])} / "
+              f"未处理 {len(split['未处理'])}"
+            + (f" / 原始数据 {len(raw_sheets)} 页" if raw_sheets else "")
+            + "）",
+            data=data,
+            file_name=f"义位池分表导出_{date.today().isoformat()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml"
+                 ".sheet",
+            key="hcd_btn_export_pool")
 
 
 def _render_import_section() -> None:
@@ -597,6 +772,9 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
     _render_annotation_checklist(retained, coded_ids, coder_names,
                                  coder_id, coding_as_other, roles)
 
+    # batch89：标注表分表导出（全部/已标注/未标注三页，按所选标注人）
+    _render_annotation_export(retained, coded_ids, coder_names, coder_id)
+
     f1, f2 = st.columns(2)
     with f1:
         levin_opts = [_t("全部", "All")] + hcd_db.list_levin_classes()
@@ -790,6 +968,41 @@ def _ai_coded_ids() -> set:
         return set()
 
 
+def _render_annotation_export(retained: List[Dict[str, Any]], coded_ids: set,
+                              coder_names: Dict[int, str], coder_id: int) -> None:
+    """📤 标注表分表导出（batch89）：单 xlsx 三页组——全部 / 已标注 / 未标注。
+
+    口径与清单一致：已标注 = 所选标注人任一特征落码（部分编码算已标）；
+    行构型与最终特征矩阵同列序（18 编码列 + 备注），未编码特征留空。
+    编码数据全量现查（get_matrix_rows 内含特征+备注两查询，~290 行量级
+    无需缓存）；无编码时「全部/未标注」仍可导出（未标注页=全量清单）。
+    """
+    n_done = sum(1 for s in retained if int(s["id"]) in coded_ids)
+    with st.expander(f"📤 {_t('标注表分表导出（xlsx）', 'Annotation export by sheet')}",
+                     expanded=False):
+        st.caption(_t(
+            "单文件三页组：全部 / 已标注（该标注人任一特征落码，含部分编码）/"
+            " 未标注（从未落码）。列序与最终特征矩阵一致，未编码特征留空；"
+            "数据按当前「标注人」选择器输出。",
+            "One xlsx with sheets: all / annotated / unannotated for the "
+            "selected annotator; column order matches the final matrix.",
+        ))
+        matrix_rows = hcd_db.get_matrix_rows(coder_id)
+        if not matrix_rows:
+            st.info(_t("保留义位清单为空，无可导出数据。", "Empty pool."))
+            return
+        data = _ann_export_xlsx(matrix_rows, coder_names.get(coder_id, coder_id))
+        st.download_button(
+            _t("下载标注表分表导出（xlsx）", "Download annotation export (xlsx)")
+            + f"（全部 {len(matrix_rows)} / 已标注 {n_done} / "
+              f"未标注 {len(matrix_rows) - n_done}）",
+            data=data,
+            file_name=f"语义特征标注表_{date.today().isoformat()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml"
+                 ".sheet",
+            key=f"hcd_btn_export_ann_{coder_id}")
+
+
 def _render_batch_banner(me: Dict[str, Any]) -> None:
     """开放批次的待标横幅（平台内协同、不隔离——第二人据此补标）。"""
     for b in hcd_db.list_iaa_batches():
@@ -857,6 +1070,156 @@ def _render_ai_prefill(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
     st.rerun()
 
 
+def _render_custom_option_editor(sid: int, coder_id: int,
+                                 features_view: List[Dict[str, Any]]) -> None:
+    """➕ 自定义特征补录（batch89：编码手册 18 项选项不全时添加标注）。
+
+    两种补录（写 hcd_feature_options 单行 payload，全平台共享、即时生效）：
+      * 哑变量组（M1/M3）加子项——如 M1e 主体=机器人，恒 0/1，保存走
+        partial 通道（HCD_CODES 外码放行经 _custom_sub_codes）；
+      * radio 特征加档位——如 P4=3 斜向，值并入 _option_domain 放行。
+
+    权限闸：annotator+（与编码保存同闸，_CODER_PLUS）；自定义特征**不进**
+    内置聚类矩阵（load_hcd_matrix 只取 HCD_CLUSTERING_CODES，天然排除），
+    α 侧 per_feature 以库中实际 feature_code 计，自定义码按 nominal 参与
+    （HCD_FEATURE_TYPE.get 兜底）。入口 expander 默认收起，不打扰主流程。
+    """
+    if _gate(_CODER_PLUS, "自定义特征补录") is None:
+        return
+    with st.expander("➕ " + _t("选项不全？添加自定义标注项",
+                                "Add a custom coding option"), expanded=False):
+        st.caption(_t(
+            "两种补录（全平台共享、即时生效于标注表单与导出）：哑变量组"
+            "（M1/M3）加子项（恒 0/1），或单选特征加新档位（整数档）。自定义"
+            "项不进内置聚类矩阵（15 列口径不变）；删除请编辑下方已加清单。",
+            "Add a sub-item to a dummy group (M1/M3) or a new level to a "
+            "radio feature. Custom options stay out of the built-in 15-col "
+            "clustering matrix.",
+        ))
+        ext = hcd_db.custom_feature_ext()
+        cur_subs = ext.get("subs", {})
+        cur_opts = ext.get("options", {})
+
+        group_labels = {f["code"]: f["label"] for f in features_view}
+        # ── 表单：新增哑变量子项 ──
+        c1, c2 = st.columns(2)
+        with c1:
+            add_sub_group = st.selectbox(
+                _t("给哑变量组加子项", "Add sub-item to dummy group"),
+                [g for g in ("M1", "M3")],
+                format_func=lambda g: group_labels.get(g, g),
+                key="hcd_cx_sub_group")
+            add_sub_label = st.text_input(
+                _t("子项标签（如 M1e 主体 = 机器人）",
+                   "Sub-item label (e.g. M1e Figure = robot)"),
+                key="hcd_cx_sub_label", max_chars=60)
+        with c2:
+            radio_codes = [f["code"] for f in features_view
+                           if f["kind"] == "value"]
+            add_opt_code = st.selectbox(
+                _t("给单选特征加档位", "Add level to radio feature"),
+                radio_codes,
+                format_func=lambda c: group_labels.get(c, c),
+                key="hcd_cx_opt_code")
+            add_opt_value = st.number_input(
+                _t("档位值（不与现有档位重复）", "Level value (must be new)"),
+                min_value=0, max_value=9, step=1,
+                key="hcd_cx_opt_value")
+            add_opt_desc = st.text_input(
+                _t("档位说明（如 3 = 斜向）", "Level description"),
+                key="hcd_cx_opt_desc", max_chars=60)
+
+        if st.button(_t("保存自定义项", "Save custom option"),
+                     key="hcd_btn_cx_save", type="primary"):
+            sub_label = add_sub_label.strip()
+            opt_desc = add_opt_desc.strip()
+            if not sub_label and not opt_desc:
+                st.warning(_t(
+                    "至少填一项：哑变量子项标签或档位说明。",
+                    "Fill at least one: sub-item label or level description."))
+                return
+            payload = {"subs": {k: list(v) for k, v in cur_subs.items()},
+                       "options": {k: list(v) for k, v in cur_opts.items()}}
+            warned = False
+            if sub_label:
+                code = _custom_sub_code_next(add_sub_group, cur_subs)
+                if code is None:
+                    st.warning(f"⚠️ {add_sub_group} 组自定义子项已达上限"
+                               f"（{add_sub_group}a-z 已用尽）")
+                    warned = True
+                else:
+                    payload["subs"].setdefault(add_sub_group, []).append({
+                        "code": code, "label": sub_label})
+            if opt_desc:
+                existing_vals = {
+                    int(o.get("value"))
+                    for o in cur_opts.get(add_opt_code, [])
+                    if isinstance(o.get("value"), int)
+                    and not isinstance(o.get("value"), bool)}
+                base_vals = {v for v, _d in next(
+                    (f["options"] for f in features_view
+                     if f["code"] == add_opt_code), [])}
+                val = int(add_opt_value)
+                if val in base_vals or val in existing_vals:
+                    st.warning(_t(
+                        "档位值 {v} 与「{c}」现有档位重复——换一个值。",
+                        "Level {v} duplicates an existing level of {c}.")
+                        .format(v=val, c=add_opt_code))
+                    warned = True
+                else:
+                    payload["options"].setdefault(add_opt_code, []).append({
+                        "value": val, "desc": opt_desc})
+            if not warned and hcd_db.save_custom_options(
+                    payload, int(_current_user()["id"])):
+                ui_kit.flash(_t(
+                    "自定义标注项已添加——表单已生效（新子项/档位直接可选）。",
+                    "Custom option saved — the form picks it up now."))
+                st.rerun()
+
+        # ── 已加清单 + 删除 ──
+        rows = [{"组": g, "码": s["code"], "标签": s.get("label") or "",
+                 "kind": "sub"}
+                for g, subs in cur_subs.items() for s in subs]
+        rows += [{"组": c, "码": f"值 {o.get('value')}",
+                  "标签": o.get("desc") or "", "kind": "opt"}
+                 for c, opts in cur_opts.items() for o in opts]
+        if rows:
+            with st.expander(_t(f"已加自定义项（{len(rows)}）",
+                                "Custom options"), expanded=False):
+                for i, r in enumerate(rows):
+                    ca, cb = st.columns([3, 1])
+                    cb.button("🗑", key=f"hcd_cx_del_{i}",
+                              help=_t("删除该自定义项", "Remove"))
+                st.dataframe(
+                    pd.DataFrame([{k: r[k] for k in ("组", "码", "标签")}
+                                  for r in rows]),
+                    width='stretch', hide_index=True)
+
+
+def _custom_sub_code_next(group: str,
+                          cur_subs: Dict[str, Any]) -> Optional[str]:
+    """下一可用自定义子项码（{group}e..z 顺延；内置子项占用也跳过）。
+
+    内置 M1=M1a-d、M3=M3a-d；自定义从组内首个未占用字母顺延，用尽返回
+    None。纯函数（输入现查结果），沙箱可测。
+    """
+    import string
+    taken = set()
+    for _g, subs in cur_subs.items():
+        for s in subs:
+            code = str(s.get("code") or "")
+            if code.startswith(group):
+                taken.add(code)
+    for feat in hcd_db.HCD_FEATURES:
+        if feat["kind"] == "dummy" and feat["code"] == group:
+            taken.update(code for code, _lbl in feat["subs"])
+    for ch in string.ascii_lowercase:
+        code = f"{group}{ch}"
+        if code not in taken:
+            return code
+    return None
+
+
 def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
                         roles: set, coder_id: int) -> None:
     """特征赋值表单（batch71：AI 预填 + none 未标注选项 + 部分保存）。
@@ -907,7 +1270,11 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
     picked_any = False
 
     st.markdown("---")
-    for feat in hcd_db.HCD_FEATURES:
+    # batch89：内置编码手册 + 自定义扩展合成视图（哑变量组子项/ radio 档位
+    # 追加渲染，取值域经 _option_domain 同步放行——HCD_FEATURES 本体不动）。
+    # 补录入口放表单尾部（标注中途顺手加项），radio 的 help 自定义档位提示
+    features_view = hcd_db.effective_hcd_features()
+    for feat in features_view:
         code = feat["code"]
         help_text = (f"判定标准：{feat['standard']}\n\n典型示例：{feat['examples']}"
                      f"\n\n易错点：{feat['pitfall']}")
@@ -970,6 +1337,9 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
     note = st.text_input(
         _t("双证据备注（OALD 与语料分歧写此）", "Dual-evidence note"),
         value=note_default, key=f"hcd_ann_note_{sid}_{coder_id}")
+
+    # batch89：选项不全时的自定义补录入口（表单尾部——加子项/档位即时生效）
+    _render_custom_option_editor(sid, coder_id, features_view)
 
     if ai_prefilled:
         st.caption(_t(

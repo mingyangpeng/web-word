@@ -9,8 +9,13 @@
     现行契约，锚定以防无意变更）。
 
 无数据库依赖（闸门纯会话计算 + 指纹纯哈希），裸模块导入即测。
+
+batch88 追加：① 义位池分表导出纯件锚（_pool_export_sheet_rows 三分口径 /
+_pool_export_xlsx 页序与原始数据镜像 / extract_raw_sheets 辅助 sheet 镜像）
+——同不碰库；真 d2 文件锚缺文件自动 skip。
 """
 
+import io
 import os
 import sys
 
@@ -18,7 +23,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import hcd_db, hcd_platform_page  # noqa: E402
+from src import hcd_db, hcd_import, hcd_platform_page  # noqa: E402
 
 
 def _matrix(members_spec):
@@ -172,3 +177,217 @@ class TestTab2RenderSmoke:
         finally:
             conn.cursor().execute(f"DROP DATABASE IF EXISTS {self.SMOKE_DB}")
             conn.close()
+
+
+# ============================================
+# batch88：① 义位池分表导出（保留/剔除/未处理/原始数据四页组）
+# ============================================
+
+class TestPoolExportSheetSplit:
+    """分表口径纯函数锚（_pool_export_sheet_rows）。
+
+    口径：保留 / 剔除按状态直切；未处理 = 保留但任何标注者（含 AI/演示）
+    均未落码——与页面「已有人落码」metrics 同口径；剔除义位不进未处理。
+    """
+
+    @staticmethod
+    def _row(sid, verb, status):
+        return {"id": sid, "verb": verb, "levin_class": "51.1",
+                "sense_index": "1", "sense_label": f"{verb}义",
+                "definition": f"{verb} def", "example": f"{verb} ex.",
+                "status": status, "reject_reason":
+                    "非位移义" if status == "剔除" else None,
+                "membership": None, "membership_note": None,
+                "dual_evidence_note": None, "source": "import"}
+
+    def test_three_way_split(self):
+        rows = [self._row(1, "walk", "保留"), self._row(2, "run", "保留"),
+                self._row(3, "abandon", "剔除")]
+        split = hcd_platform_page._pool_export_sheet_rows(rows, {1})
+        assert [r["ID"] for r in split["保留"]] == [1, 2]
+        assert [r["ID"] for r in split["未处理"]] == [2]  # 保留且无人落码
+        assert [r["ID"] for r in split["剔除"]] == [3]
+
+    def test_rejected_never_counts_as_pending(self):
+        # 剔除行即使无人落码也不进未处理（已裁定）
+        rows = [self._row(3, "abandon", "剔除")]
+        split = hcd_platform_page._pool_export_sheet_rows(rows, set())
+        assert split["未处理"] == []
+        assert len(split["剔除"]) == 1
+
+    def test_all_coded_pending_empty(self):
+        rows = [self._row(1, "walk", "保留")]
+        split = hcd_platform_page._pool_export_sheet_rows(rows, {1})
+        assert split["未处理"] == []
+
+    def test_row_shape_full_fields(self):
+        # 导出行全字段镜像（不截断释义/例句——甄别工作台显示列才截断）
+        r = self._row(1, "walk", "保留")
+        r["definition"] = "x" * 200
+        out = hcd_platform_page._pool_export_row(r)
+        assert len(out["OALD10 释义"]) == 200
+        assert out["剔除原因"] == ""  # 保留行原因恒空
+        assert set(out) == {"ID", "词目", "Levin 类别", "义项号", "义位标签",
+                            "OALD10 释义", "OALD10 典型例句", "状态",
+                            "剔除原因", "原型/边界成员", "原型/边界说明",
+                            "双证据备注", "来源"}
+
+
+class TestPoolExportXlsx:
+    """xlsx 序列化锚：页序恒定 + 原始数据页整表镜像（openpyxl 直读——
+    pandas 与 openpyxl 版本倾斜的降级路径，data_pages 同款）。"""
+
+    ROWS = [{"id": 1, "verb": "walk", "levin_class": "51.1",
+             "sense_index": "1", "sense_label": "步行义", "definition": "d",
+             "example": "e", "status": "保留", "reject_reason": None,
+             "membership": None, "membership_note": None,
+             "dual_evidence_note": None, "source": "import"}]
+    RAW = {"统计与甄别说明": [["", "标题行"], ["", "统计项", "数值"]]}
+
+    def test_sheet_order_and_headers(self):
+        from openpyxl import load_workbook
+        data = hcd_platform_page._pool_export_xlsx(self.ROWS, set(), {})
+        wb = load_workbook(io.BytesIO(data))
+        assert wb.sheetnames == ["保留", "剔除", "未处理"]
+        hdr = next(wb["保留"].iter_rows(values_only=True))
+        assert hdr[0] == "ID" and "剔除原因" in hdr
+
+    def test_raw_sheets_mirror_verbatim(self):
+        # 原始数据页：整表镜像含标题行，header=False 不加列名行
+        from openpyxl import load_workbook
+        data = hcd_platform_page._pool_export_xlsx(self.ROWS, set(), self.RAW)
+        wb = load_workbook(io.BytesIO(data))
+        assert wb.sheetnames[-1] == "统计与甄别说明"
+        vals = list(wb["统计与甄别说明"].iter_rows(values_only=True))
+        assert vals[0] == (None, "标题行", None)
+        assert vals[1][1] == "统计项"
+
+    def test_empty_pool_pages_still_render(self):
+        # 空库降级：各分表页恒在场（空表有表头），原始数据页组缺省不出现
+        from openpyxl import load_workbook
+        data = hcd_platform_page._pool_export_xlsx([], set(), {})
+        wb = load_workbook(io.BytesIO(data))
+        assert wb.sheetnames == ["保留", "剔除", "未处理"]
+
+
+class TestExtractRawSheets:
+    """extract_raw_sheets：d2 辅助 sheet 镜像（不碰库，合成 xlsx 即测）。"""
+
+    @staticmethod
+    def _make_xlsx(sheets):
+        from openpyxl import Workbook
+        wb = Workbook()
+        wb.remove(wb.active)
+        for name, rows in sheets.items():
+            ws = wb.create_sheet(name)
+            for r in rows:
+                ws.append(r)
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    def test_aux_sheets_extracted_main_list_excluded(self):
+        data = self._make_xlsx({
+            "保留义位清单": [["序号"], ["1"]],
+            "剔除义位清单": [["序号"]],
+            "统计与甄别说明": [["", "统计项", "数值"]],
+            "整词淘汰清单": [["", "序号", "词目"], ["", "1", "abandon"]],
+        })
+        raw = hcd_import.extract_raw_sheets(data)
+        assert set(raw) == {"统计与甄别说明", "整词淘汰清单"}
+
+    def test_unrelated_file_empty(self):
+        data = self._make_xlsx({"随机表": [["a", "b"]]})
+        assert hcd_import.extract_raw_sheets(data) == {}
+
+    def test_corrupt_bytes_empty(self):
+        assert hcd_import.extract_raw_sheets(b"not an xlsx") == {}
+
+    def test_rows_padded_to_rect(self):
+        data = self._make_xlsx({"整词淘汰清单": [["", "a", "b"], ["", "c"]]})
+        raw = hcd_import.extract_raw_sheets(data)
+        assert all(len(r) == 3 for r in raw["整词淘汰清单"])
+
+    def test_real_d2_file_seven_sheets(self):
+        # 真文件锚：d2 甄别结果 7 个辅助 sheet 全镜像、主清单两表不镜像
+        path = (hcd_platform_page.Path(__file__).parent.parent
+                / "data/d2/第一个部分-导入词表/第二阶段义位甄别结果.xlsx")
+        if not path.exists():
+            pytest.skip("d2 资料包不在仓库")
+        raw = hcd_import.extract_raw_sheets(path.read_bytes())
+        assert len(raw) == 7
+        assert "统计与甄别说明" in raw and "义位归属标注明细" in raw
+        assert all("义位清单" not in n for n in raw)
+
+
+# ============================================
+# batch89：② 标注表分表导出（全部/已标注/未标注三页组）
+# ============================================
+
+class TestAnnExportSheetSplit:
+    """标注表三分口径锚（_ann_export_sheet_rows）。
+
+    口径：已标注 = 任一 HCD_CODES 码落码（与清单 ✅ 一致，部分编码算已标）；
+    未标注 = 从未落码；行构型与最终特征矩阵同列序。
+    """
+
+    @staticmethod
+    def _row(i, feats=None):
+        feats = feats or {}
+        return {"id": i, "verb": f"v{i}", "levin_class": "51.1",
+                "sense_index": "1", "sense_label": f"义{i}",
+                "definition": "d", "example": "e", "status": "保留",
+                "features": feats, "coding_note": None}
+
+    def test_three_way_split(self):
+        rows = [self._row(1, {"P1": 1}), self._row(2, {"A1": 0}),
+                self._row(3)]
+        split = hcd_platform_page._ann_export_sheet_rows(rows, "tester")
+        assert [r["序号"] for r in split["已标注"]] == [1, 2]
+        assert [r["序号"] for r in split["未标注"]] == [3]
+        assert len(split["全部"]) == 3
+
+    def test_partial_coding_counts_as_annotated(self):
+        # 仅核验列 A1 落码也算已标（清单 ✅ 口径一致：任一特征落码）
+        split = hcd_platform_page._ann_export_sheet_rows(
+            [self._row(1, {"A3": 1})], "tester")
+        assert len(split["已标注"]) == 1 and split["未标注"] == []
+
+    def test_row_columns_match_matrix_export(self):
+        from src.hcd_platform_page import _EXPORT_COLUMNS
+        split = hcd_platform_page._ann_export_sheet_rows(
+            [self._row(1, {"P1": 1})], "tester")
+        out = split["全部"][0]
+        assert set(out) == set(_EXPORT_COLUMNS) - {"原型/边界成员"}
+        assert out["标注者"] == "tester"
+
+
+class TestAnnExportXlsx:
+    """xlsx 序列化锚：页序恒定 + 空库三页仍齐（openpyxl 直读）。"""
+
+    def test_sheet_order(self):
+        from openpyxl import load_workbook
+        data = hcd_platform_page._ann_export_xlsx([], "tester")
+        wb = load_workbook(io.BytesIO(data))
+        assert wb.sheetnames == ["全部", "已标注", "未标注"]
+
+
+class TestCustomSubCodeNext:
+    """自定义子项码分配锚（_custom_sub_code_next 纯函数）。"""
+
+    def test_first_free_letter_after_builtin(self):
+        # 内置 M1 占 M1a-d → 首个自定义码 M1e
+        assert hcd_platform_page._custom_sub_code_next("M1", {}) == "M1e"
+
+    def test_skips_existing_custom(self):
+        assert hcd_platform_page._custom_sub_code_next(
+            "M1", {"M1": [{"code": "M1e"}]}) == "M1f"
+
+    def test_exhausted_returns_none(self):
+        subs = {"M1": [{"code": f"M1{c}"} for c in "efghijklmnopqrstuvwxyz"]}
+        assert hcd_platform_page._custom_sub_code_next("M1", subs) is None
+
+    def test_custom_code_within_db_column_width(self):
+        # feature_code 已迁移 VARCHAR(16)；组前缀+1 字母 ≤ 3 字符
+        code = hcd_platform_page._custom_sub_code_next("M1", {})
+        assert len(code) <= 16
