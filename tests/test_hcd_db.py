@@ -676,3 +676,52 @@ class TestClearCoding:
         assert len(hcd_db.list_coding_versions(sid, 7)) == 1  # 版本快照保留
         assert hcd_db.clear_coding(sid, 7) is True  # 幂等（行数 0 亦成功）
         assert hcd_db.get_coded_sense_ids(7) == []  # 回到未标注队列
+
+
+class TestNextUncodedLabel:
+    """batch86 保存后自动前进目标（不再跳回清单第 1 项）。"""
+
+    def _seed3(self, hcd_sandbox):
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([
+            _sense("amble", "1", "缓行义", levin="51.3.2 跑跳类"),
+            _sense("bound", "1", "跳跃义", levin="51.3.2 跑跳类"),
+            _sense("arrive", "1", "到达义", levin="51.1 固有定向运动")])
+        return {r["verb"]: int(r["id"]) for r in hcd_db.list_senses()}
+
+    def _label(self, verb, ids_by_verb):
+        from src.hcd_platform_page import _sense_option_label
+        row = next(r for r in hcd_db.list_senses()
+                   if int(r["id"]) == ids_by_verb[verb])
+        return _sense_option_label(row)
+
+    def test_advance_to_next_after_current(self, hcd_sandbox):
+        ids = self._seed3(hcd_sandbox)
+        # list_senses 按词目排序：amble → arrive → bound（中间项 arrive）
+        hcd_db.save_coding(ids["arrive"], 7, _full_payload())
+        from src.hcd_platform_page import _next_uncoded_label
+        label = _next_uncoded_label(ids["arrive"], 7, None)
+        assert label == self._label("bound", ids)  # 顺序取之后第一个未编码
+
+    def test_wrap_to_head_when_tail_done(self, hcd_sandbox):
+        ids = self._seed3(hcd_sandbox)
+        for v in ("arrive", "bound"):
+            hcd_db.save_coding(ids[v], 7, _full_payload())
+        from src.hcd_platform_page import _next_uncoded_label
+        label = _next_uncoded_label(ids["bound"], 7, None)  # 尾项
+        assert label == self._label("amble", ids)  # 绕回开头
+
+    def test_none_when_all_coded(self, hcd_sandbox):
+        ids = self._seed3(hcd_sandbox)
+        for v in ids:
+            hcd_db.save_coding(ids[v], 7, _full_payload())
+        from src.hcd_platform_page import _next_uncoded_label
+        assert _next_uncoded_label(ids["bound"], 7, None) is None
+
+    def test_levin_filter_narrows_order(self, hcd_sandbox):
+        ids = self._seed3(hcd_sandbox)
+        # order 只含 51.3.2 两项（amble→bound）；bound 已标 → 绕回 amble
+        hcd_db.save_coding(ids["bound"], 7, _full_payload())  # 该类尾项
+        from src.hcd_platform_page import _next_uncoded_label
+        label = _next_uncoded_label(ids["bound"], 7, "51.3.2 跑跳类")
+        assert label == self._label("amble", ids)

@@ -47,13 +47,20 @@ def pop_and_render_flash() -> None:
     """弹出并渲染队列中的全部一次性提示（app.main() 每轮渲染调用一次）。
 
     队列损坏（非 list / 元素非 dict）按空队列处理，不让提示机制带崩页面。
+
+    batch87：**恒渲染一个容器**——此前提示条 0..N 条直接渲染在正文顶部，
+    出现/消失会平移其后续兄弟元素（含各页的 st.tabs 容器）的自动序号，
+    前端据此重挂载 tabs → 用户选中态重置回第 1 个页签（用户实测「保存后
+    总是自动跳转到 ①」，编码保存与清单清除两条流都中招）。恒定的单一
+    容器让序号稳定，提示可有可无。
     """
     queue = st.session_state.pop(_FLASH_QUEUE_KEY, None)
     if not isinstance(queue, list):
-        return
-    for msg in queue:
-        if not isinstance(msg, dict) or not str(msg.get("message") or ""):
-            continue
-        render = _LEVEL_RENDERERS.get(str(msg.get("level") or "success"),
-                                      st.success)
-        render(str(msg["message"]))
+        queue = []
+    with st.container():
+        for msg in queue:
+            if not isinstance(msg, dict) or not str(msg.get("message") or ""):
+                continue
+            render = _LEVEL_RENDERERS.get(str(msg.get("level") or "success"),
+                                          st.success)
+            render(str(msg["message"]))

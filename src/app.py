@@ -4572,19 +4572,25 @@ def main():
     # R1-6 全清配套的一次性登出提示（_logout 落旗标，这里 pop 即消费）：
     # 全清后不再有「残留受保护页」供登录门拦截提示，退出即显式提示会话
     # 已清空须重新登录（与旧版「请先登录」提示同一用户可见语义）。
+    # batch87：并入 flash 队列（恒容器渲染）——条件 st.warning 与 flash
+    # 队列一样会平移后续元素自动序号，重挂载 tabs 重置选中态。
     if st.session_state.pop(_LOGOUT_FLASH_KEY, None):
-        st.warning(_t("已退出登录：会话数据已清空，请先登录后再访问受保护页面。"))
+        ui_kit.flash(_t(
+            "已退出登录：会话数据已清空，请先登录后再访问受保护页面。",
+            "Signed out: session cleared — please sign in again."),
+            level="warning")
     # RV12-2：每轮渲染弹出一次性提示队列（各页写操作 success 后 st.rerun
     # 丢弃提示的问题 —— 上一轮 ui_kit.flash 落的提示在这里消费转渲染，
     # 置于页面分派之前，位于正文顶部；队列消费即清空不跨轮重复）。
-    ui_kit.pop_and_render_flash()
     # 批次 62 匿名日配额：回调（search_verb/select_example_verb）超限时置旗标，
     # 本轮渲染统一弹提示（on_click 回调内不渲染组件——与 flash 队列同模式）
     if st.session_state.pop("_anon_quota_hit", None):
-        st.warning(_t(
+        ui_kit.flash(_t(
             "⚠️ 今日匿名查询次数已达上限（{q} 次）——登录后不受限制。",
             "⚠️ Daily anonymous query limit reached ({q}) — sign in for unlimited queries.",
-        ).format(q=int(os.getenv("ANON_DAILY_QUOTA", "100") or 100)))
+        ).format(q=int(os.getenv("ANON_DAILY_QUOTA", "100") or 100)),
+            level="warning")
+    ui_kit.pop_and_render_flash()
     # 批次 30 五构件插件化：停用模块直访拦截（FX-54 实测修正——按 _page
     # 捕获值判定，模块页分派分支全部经过此闸；search∈U 锁定不可停不拦）
     if not render_module_gate(_page):

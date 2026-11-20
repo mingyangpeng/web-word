@@ -66,6 +66,13 @@ class _StubSt:
     def info(self, *args, **kwargs):
         self._record("info", *args, **kwargs)
 
+    from contextlib import contextmanager
+
+    @contextmanager
+    def container(self, *args, **kwargs):
+        """batch87 恒容器：进入即无副作用，内部渲染调用照常记录。"""
+        yield
+
 
 @pytest.fixture
 def stub_st(monkeypatch):

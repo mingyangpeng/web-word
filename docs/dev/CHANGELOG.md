@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2026-11-20 · 批次 87：「保存后自动跳回①页签」根因修复（用户实测两连报）
+
+- **根因**：flash 提示条 0..N 条直接渲染在正文顶部——出现/消失会平移其后续兄弟元素（含各页 st.tabs 容器）的自动序号，前端据此重挂载 tabs → 选中态重置回第 1 个页签。编码保存与清单清除两条流都推 flash，全部中招；main() 里另两条条件 st.warning（登出提示/匿名配额）同族
+- **修复**：ui_kit.pop_and_render_flash 恒渲染单一容器（提示可有可无，序号恒定）；登出提示与匿名配额并入 flash 队列（恒容器内渲染）；test_ui_kit 的 _StubSt 补 container 上下文
+- **batch86：保存后自动前进**——选择器改标签字符串选项；保存后落 `_pending_ann_advance` 待定标记，下一轮在选择器实例化前消费（直接写 keyed state 会抛 StreamlitAPIException——用户实测截图实锤），前进目标=按当前筛选顺序取保存项之后第一个未编码义位（尾部绕回清单开头；全标完保持现状）；防陈旧会话值守卫（清单清除选中项/范围翻转/义位剔除后旧标签不在新选项即弃置）。_next_uncoded_label 沙箱锚 4 用例（顺序前进/尾部绕回/全标完 None/Levin 过滤）
+- 全量 **3349 passed / 0 failed**（+4）
+
 ## 2026-11-20 · 批次 85：④ 谱系树 ClusterWarning 消除（用户实测日志巡视）
 
 - 8502 运行日志每次渲染④谱系树都刷 scipy ClusterWarning「suspiciously like an uncondensed distance matrix」——根因：plotly create_dendrogram 收**方阵**直传（distfun 恒等），scipy linkage 对「对称空心方阵」告警并自动压缩兜底（图形结果正确但告警刷屏）；改为显式 squareform 压缩后传入（distfun 恒等收紧缩向量，语义无歧义），压缩路径 warnings-simplefilter('error') 实证零告警

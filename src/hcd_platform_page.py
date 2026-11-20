@@ -625,9 +625,24 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
                       "Nothing under current filters."))
         return
 
-    sel = st.selectbox(
+    # batch86：选项改标签字符串——保存后自动前进需要以字符串写
+    # session_state（dict 选项的值相等语义依赖内容比较，跨 rerun 不稳）；
+    # 标签按自然键（词目-Sn 标签）在保留集内唯一
+    cand_labels = [_sense_option_label(s) for s in candidates]
+    # batch86 自动前进：消费上一轮保存落的待定标记——必须在选择器**实例化
+    # 前**写 keyed session_state（实例化后写会抛 StreamlitAPIException）
+    pending_advance = st.session_state.pop("_pending_ann_advance", None)
+    if pending_advance and pending_advance in cand_labels:
+        st.session_state["hcd_ann_sense"] = pending_advance
+    # 防陈旧会话值：清单清除当前选中义位 / 范围筛选翻转 / 义位被剔除后，
+    # keyed selectbox 的会话标签不在新选项里 → StreamlitAPIException——
+    # 不在选项即弃置，让控件回退默认项
+    if st.session_state.get("hcd_ann_sense") not in cand_labels:
+        st.session_state.pop("hcd_ann_sense", None)
+    sel_label = st.selectbox(
         _t("选择义位（最小单元 = 义位 sense）", "Pick a sense"),
-        candidates, format_func=_sense_option_label, key="hcd_ann_sense")
+        cand_labels, key="hcd_ann_sense")
+    sel = candidates[cand_labels.index(sel_label)]
     sense = hcd_db.get_sense(int(sel["id"]))
     if not sense:
         st.error(_t("义位读取失败。", "Failed to load the sense."))
@@ -639,6 +654,33 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
         _render_coding_form(sense, me, roles, coder_id)
     else:
         st.caption(_t("特征编码保存需 annotator 及以上权限（当前只读浏览）。"))
+
+
+def _next_uncoded_label(sid: int, coder_id: int,
+                        levin: Optional[str]) -> Optional[str]:
+    """保存后自动前进目标（batch86：不再跳回清单第 1 项）。
+
+    按「Levin 筛选后的保留集」顺序取 sid 之后第一个未编码义位的选项标签；
+    之后没有则从头绕回（循环工作流）；全部标完返回 None（保持当前选择，
+    由调用方决定收尾提示）。纯查询无写入，沙箱可测。
+    """
+    retained = hcd_db.list_senses(status="保留")
+    coded = set(hcd_db.get_coded_sense_ids(coder_id))
+    order = [s for s in retained
+             if not levin or levin in (_t("全部", "All"),)
+             or s["levin_class"] == levin]
+    uncoded = [s for s in order if int(s["id"]) not in coded]
+    if not uncoded:
+        return None
+    ids = [int(s["id"]) for s in order]
+    try:
+        pos = ids.index(sid)
+    except ValueError:
+        return _sense_option_label(uncoded[0])
+    after = [s for s in order[pos + 1:] if int(s["id"]) not in coded]
+    if after:
+        return _sense_option_label(after[0])
+    return _sense_option_label(uncoded[0])  # 尾部绕回清单开头
 
 
 def _render_annotation_checklist(
@@ -960,6 +1002,17 @@ def _render_coding_form(sense: Dict[str, Any], me: Dict[str, Any],
                     ai=_t("（AI 预填人工确认）", " (AI prefill confirmed)")
                     if used_ai else ""))
             st.session_state.pop(f"hcd_ai_draft_{sid}", None)
+            # batch86：保存后自动前进到下一个未编码义位——此前该义位因
+            # 「仅看本人未标」筛选掉出候选，keyed selectbox 重置到列表第 1 项
+            # （用户实测「总是自动跳转到 1 里面」）
+            next_label = _next_uncoded_label(
+                sid, int(coder_id),
+                st.session_state.get("hcd_ann_levin"))
+            if next_label:
+                # 只落待定标记——此处选择器已在本轮实例化，直接写其 keyed
+                # session_state 会抛 StreamlitAPIException（用户实测截图）；
+                # 下一轮在选择器实例化前消费（_render_tab_annotation 顶部）
+                st.session_state["_pending_ann_advance"] = next_label
             st.rerun()
         else:
             st.error(_t("保存失败（数据库异常），请重试。", "Save failed (DB error)."))
