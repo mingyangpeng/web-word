@@ -13,6 +13,9 @@
 batch88 追加：① 义位池分表导出纯件锚（_pool_export_sheet_rows 三分口径 /
 _pool_export_xlsx 页序与原始数据镜像 / extract_raw_sheets 辅助 sheet 镜像）
 ——同不碰库；真 d2 文件锚缺文件自动 skip。
+batch90 追加：导出页组改「完整义位/保留/剔除/未处理」（全库镜像+三状态
+分表，d2 镜像退役）；工作台表格改单行点选 → 完整信息卡联动（card 编辑
+走库沙箱不点按钮，渲染由全页冒烟覆盖）。
 """
 
 import io
@@ -23,7 +26,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import hcd_db, hcd_import, hcd_platform_page  # noqa: E402
+from src import hcd_db, hcd_platform_page  # noqa: E402
 
 
 def _matrix(members_spec):
@@ -204,16 +207,19 @@ class TestPoolExportSheetSplit:
         rows = [self._row(1, "walk", "保留"), self._row(2, "run", "保留"),
                 self._row(3, "abandon", "剔除")]
         split = hcd_platform_page._pool_export_sheet_rows(rows, {1})
+        # 完整义位 = 全库镜像（含剔除行）；保留/剔除按状态直切
+        assert [r["ID"] for r in split["完整义位"]] == [1, 2, 3]
         assert [r["ID"] for r in split["保留"]] == [1, 2]
         assert [r["ID"] for r in split["未处理"]] == [2]  # 保留且无人落码
         assert [r["ID"] for r in split["剔除"]] == [3]
 
     def test_rejected_never_counts_as_pending(self):
-        # 剔除行即使无人落码也不进未处理（已裁定）
+        # 剔除行即使无人落码也不进未处理（已裁定），但仍在完整义位页
         rows = [self._row(3, "abandon", "剔除")]
         split = hcd_platform_page._pool_export_sheet_rows(rows, set())
         assert split["未处理"] == []
         assert len(split["剔除"]) == 1
+        assert len(split["完整义位"]) == 1
 
     def test_all_coded_pending_empty(self):
         rows = [self._row(1, "walk", "保留")]
@@ -230,11 +236,24 @@ class TestPoolExportSheetSplit:
         assert set(out) == {"ID", "词目", "Levin 类别", "义项号", "义位标签",
                             "OALD10 释义", "OALD10 典型例句", "状态",
                             "剔除原因", "原型/边界成员", "原型/边界说明",
-                            "双证据备注", "来源"}
+                            "双证据备注", "来源", "导入批次",
+                            "创建时间", "更新时间"}
+
+    def test_ledger_columns_rendered(self):
+        # 台账三列（batch88 list_senses 增列）：批次号带 #、时间为空容错
+        r = self._row(1, "walk", "保留")
+        r["import_batch_id"] = 7
+        r["created_at"] = "2026-11-21 08:00:00"
+        out = hcd_platform_page._pool_export_row(r)
+        assert out["导入批次"] == "#7"
+        assert out["创建时间"] == "2026-11-21 08:00:00"
+        assert out["更新时间"] == ""  # None → 空串
+        assert hcd_platform_page._pool_export_row(self._row(2, "run",
+                                                           "保留"))["导入批次"] == ""
 
 
 class TestPoolExportXlsx:
-    """xlsx 序列化锚：页序恒定 + 原始数据页整表镜像（openpyxl 直读——
+    """xlsx 序列化锚：页序恒定 + 空库四页仍齐（openpyxl 直读——
     pandas 与 openpyxl 版本倾斜的降级路径，data_pages 同款）。"""
 
     ROWS = [{"id": 1, "verb": "walk", "levin_class": "51.1",
@@ -242,82 +261,21 @@ class TestPoolExportXlsx:
              "example": "e", "status": "保留", "reject_reason": None,
              "membership": None, "membership_note": None,
              "dual_evidence_note": None, "source": "import"}]
-    RAW = {"统计与甄别说明": [["", "标题行"], ["", "统计项", "数值"]]}
 
     def test_sheet_order_and_headers(self):
         from openpyxl import load_workbook
-        data = hcd_platform_page._pool_export_xlsx(self.ROWS, set(), {})
+        data = hcd_platform_page._pool_export_xlsx(self.ROWS, set())
         wb = load_workbook(io.BytesIO(data))
-        assert wb.sheetnames == ["保留", "剔除", "未处理"]
+        assert wb.sheetnames == ["完整义位", "保留", "剔除", "未处理"]
         hdr = next(wb["保留"].iter_rows(values_only=True))
         assert hdr[0] == "ID" and "剔除原因" in hdr
 
-    def test_raw_sheets_mirror_verbatim(self):
-        # 原始数据页：整表镜像含标题行，header=False 不加列名行
-        from openpyxl import load_workbook
-        data = hcd_platform_page._pool_export_xlsx(self.ROWS, set(), self.RAW)
-        wb = load_workbook(io.BytesIO(data))
-        assert wb.sheetnames[-1] == "统计与甄别说明"
-        vals = list(wb["统计与甄别说明"].iter_rows(values_only=True))
-        assert vals[0] == (None, "标题行", None)
-        assert vals[1][1] == "统计项"
-
     def test_empty_pool_pages_still_render(self):
-        # 空库降级：各分表页恒在场（空表有表头），原始数据页组缺省不出现
+        # 空库降级：四页恒在场（空表有表头）
         from openpyxl import load_workbook
-        data = hcd_platform_page._pool_export_xlsx([], set(), {})
+        data = hcd_platform_page._pool_export_xlsx([], set())
         wb = load_workbook(io.BytesIO(data))
-        assert wb.sheetnames == ["保留", "剔除", "未处理"]
-
-
-class TestExtractRawSheets:
-    """extract_raw_sheets：d2 辅助 sheet 镜像（不碰库，合成 xlsx 即测）。"""
-
-    @staticmethod
-    def _make_xlsx(sheets):
-        from openpyxl import Workbook
-        wb = Workbook()
-        wb.remove(wb.active)
-        for name, rows in sheets.items():
-            ws = wb.create_sheet(name)
-            for r in rows:
-                ws.append(r)
-        buf = io.BytesIO()
-        wb.save(buf)
-        return buf.getvalue()
-
-    def test_aux_sheets_extracted_main_list_excluded(self):
-        data = self._make_xlsx({
-            "保留义位清单": [["序号"], ["1"]],
-            "剔除义位清单": [["序号"]],
-            "统计与甄别说明": [["", "统计项", "数值"]],
-            "整词淘汰清单": [["", "序号", "词目"], ["", "1", "abandon"]],
-        })
-        raw = hcd_import.extract_raw_sheets(data)
-        assert set(raw) == {"统计与甄别说明", "整词淘汰清单"}
-
-    def test_unrelated_file_empty(self):
-        data = self._make_xlsx({"随机表": [["a", "b"]]})
-        assert hcd_import.extract_raw_sheets(data) == {}
-
-    def test_corrupt_bytes_empty(self):
-        assert hcd_import.extract_raw_sheets(b"not an xlsx") == {}
-
-    def test_rows_padded_to_rect(self):
-        data = self._make_xlsx({"整词淘汰清单": [["", "a", "b"], ["", "c"]]})
-        raw = hcd_import.extract_raw_sheets(data)
-        assert all(len(r) == 3 for r in raw["整词淘汰清单"])
-
-    def test_real_d2_file_seven_sheets(self):
-        # 真文件锚：d2 甄别结果 7 个辅助 sheet 全镜像、主清单两表不镜像
-        path = (hcd_platform_page.Path(__file__).parent.parent
-                / "data/d2/第一个部分-导入词表/第二阶段义位甄别结果.xlsx")
-        if not path.exists():
-            pytest.skip("d2 资料包不在仓库")
-        raw = hcd_import.extract_raw_sheets(path.read_bytes())
-        assert len(raw) == 7
-        assert "统计与甄别说明" in raw and "义位归属标注明细" in raw
-        assert all("义位清单" not in n for n in raw)
+        assert wb.sheetnames == ["完整义位", "保留", "剔除", "未处理"]
 
 
 # ============================================

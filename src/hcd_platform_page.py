@@ -46,8 +46,7 @@ from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 h
 from src.db_utils import current_user as _current_user
 from src.design_system import HEADER_H1, HEADER_H3, get_badge_html
 from src.guards import require_role_interactive
-from src.hcd_import import (extract_raw_sheets, parse_coding_workbook,
-                            parse_screening_workbook)
+from src.hcd_import import parse_coding_workbook, parse_screening_workbook
 from src.i18n import t as _t
 from src.users_db import NEW_ROLES, effective_six_roles, list_users
 
@@ -66,12 +65,12 @@ _REVISE_ROLES = {"editor", "reviewer", "dict_admin"}
 # 甄别工作台显示列（释义截断展示，完整内容在义位卡/导出里）
 _SCREENING_DEF_MAX = 60
 
-# batch88：义位池分表导出——分表页序 + 原始数据页（d2 辅助 sheet 镜像）
-_POOL_EXPORT_SHEETS = ("保留", "剔除", "未处理", "原始数据")
+# batch90：义位池分表导出——页序（完整义位=全库全字段镜像 + 三张状态分表）
+_POOL_EXPORT_SHEETS = ("完整义位", "保留", "剔除", "未处理")
 
 
 def _pool_export_row(r: Dict[str, Any]) -> Dict[str, Any]:
-    """义位池导出统一行构型（保留/剔除/未处理三页共用；全字段不截断）。"""
+    """义位池导出统一行构型（四页共用；全字段不截断，含台账三列）。"""
     return {
         "ID": int(r["id"]), "词目": r["verb"],
         "Levin 类别": r["levin_class"] or "",
@@ -83,6 +82,10 @@ def _pool_export_row(r: Dict[str, Any]) -> Dict[str, Any]:
         "原型/边界说明": r["membership_note"] or "",
         "双证据备注": r["dual_evidence_note"] or "",
         "来源": r.get("source") or "",
+        "导入批次": (f"#{int(r['import_batch_id'])}"
+                    if r.get("import_batch_id") else ""),
+        "创建时间": r.get("created_at") or "",
+        "更新时间": r.get("updated_at") or "",
     }
 
 
@@ -91,38 +94,28 @@ def _pool_export_sheet_rows(
         coded_any_ids: set) -> Dict[str, List[Dict[str, Any]]]:
     """按导出页切分义位池行集（纯函数，供沙箱测试锚定口径）。
 
-    切分：保留 / 剔除 / 未处理 = 保留但任何标注者（含 AI/演示）均未落码。
-    原始数据页由 extract_raw_sheets 镜像 d2 辅助 sheet（含标题行），不经
-    本函数。各页保持 list_senses 的词目+义项号稳定排序。
+    完整义位 = 全库全行（含剔除行——单一事实源镜像）；保留 / 剔除按状态
+    直切；未处理 = 保留但任何标注者（含 AI/演示）均未落码。各页保持
+    list_senses 的词目+义项号稳定排序。
     """
     retained = [r for r in senses if r["status"] == "保留"]
     rejected = [r for r in senses if r["status"] == "剔除"]
     pending = [r for r in retained if int(r["id"]) not in coded_any_ids]
     return {
+        "完整义位": [_pool_export_row(r) for r in senses],
         "保留": [_pool_export_row(r) for r in retained],
         "剔除": [_pool_export_row(r) for r in rejected],
         "未处理": [_pool_export_row(r) for r in pending],
     }
 
 
-def _pool_export_xlsx(senses: List[Dict[str, Any]], coded_any_ids: set,
-                      raw_sheets: Dict[str, List[List[str]]]) -> bytes:
-    """义位池分表导出 xlsx 序列化（单文件四页 + 原始数据页组）。
-
-    页序 = _POOL_EXPORT_SHEETS；原始数据页组按 d2 文件 sheet 顺序展开
-    （每 sheet 一页，整表镜像含标题行）。各分表页保持 list_senses 的
-    词目+义项号稳定排序。
-    """
+def _pool_export_xlsx(senses: List[Dict[str, Any]],
+                      coded_any_ids: set) -> bytes:
+    """义位池分表导出 xlsx 序列化（单文件四页，页序 = _POOL_EXPORT_SHEETS）。"""
     split = _pool_export_sheet_rows(senses, coded_any_ids)
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         for name in _POOL_EXPORT_SHEETS:
-            if name == "原始数据":
-                for sheet, rows in raw_sheets.items():
-                    pd.DataFrame(rows).to_excel(
-                        writer, sheet_name=sheet[:31], index=False,
-                        header=False)
-                continue
             pd.DataFrame(split[name]).to_excel(
                 writer, sheet_name=name, index=False)
     return buf.getvalue()
@@ -326,57 +319,37 @@ def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
 
 
 def _render_pool_export(roles: set, stats: Dict[str, int]) -> None:
-    """义位池分表导出（batch88）：单 xlsx 四页组——保留 / 剔除 / 未处理 /
-    原始数据（d2 辅助 sheet 原样镜像）。
+    """义位池分表导出（batch90）：单 xlsx 四页组——完整义位（全库全字段
+    镜像）/ 保留 / 剔除 / 未处理（保留但尚无任何人落码）。
 
     未处理口径：保留义位中尚无任何标注者落码的行（含 AI/演示落码——演示
     编码占位也算已处理，与页面「已有人落码」metrics 同口径）；剔除义位
     不进未处理（已裁定）。数据源=平台库（含平台内人工判定/翻转），非文件
-    回放；原始数据页仅当本轮会话上传过甄别文件时可用（文件字节不落库，
-    无历史可回放——如实降级）。
+    回放。
     """
     if stats["total"] == 0:
         return
     with st.expander(f"📤 {_t('义位池分表导出（xlsx）', 'Pool export by sheet')}",
                      expanded=False):
         st.caption(_t(
-            "单文件四页组：保留 / 剔除 / 未处理（保留但尚无任何人落码，"
-            "标注工作队列剩余）/ 原始数据（d2 甄别结果辅助 sheet 原样镜像："
-            "统计说明/语料核查/整词淘汰/归属明细等）。前两页数据取自平台库"
-            "（含平台内人工判定），非文件回放。",
-            "One xlsx with sheet groups: retained / rejected / pending "
-            "(retained but uncoded by anyone) / raw mirror of d2 auxiliary "
-            "sheets. Judgment sheets read from the platform DB.",
+            "单文件四页组：完整义位（全库全字段，含导入批次与时间戳）/ 保留 / "
+            "剔除 / 未处理（保留但尚无任何人落码，标注工作队列剩余）。"
+            "数据取自平台库（含平台内人工判定），非文件回放。",
+            "One xlsx: full pool (all fields) / retained / rejected / "
+            "pending (retained but uncoded by anyone). Read from the "
+            "platform DB.",
         ))
-        up = st.file_uploader(
-            _t("上传 d2 甄别结果 xlsx（仅原始数据页需要——原样镜像其辅助 "
-               "sheet，不写库）",
-               "Upload the d2 screening xlsx (raw-sheet mirror only; nothing "
-               "is written to the DB)"),
-            type=["xlsx"], key="hcd_up_pool_export")
-        raw_sheets: Dict[str, List[List[str]]] = {}
-        if up is not None:
-            raw_sheets = extract_raw_sheets(up.getvalue())
-            if not raw_sheets:
-                st.warning(_t(
-                    "该文件不含可镜像的辅助 sheet（需 d2 第二阶段义位甄别"
-                    "结果.xlsx）；仍可导出前三页。",
-                    "No mirrorable auxiliary sheets found; the three "
-                    "judgment sheets still export."))
-
         rows = hcd_db.list_senses(limit=5000)
         if not rows:
             st.info(_t("义位池为空，无可导出数据。", "Empty pool."))
             return
         coded_any_ids = set(hcd_db.list_all_coded_sense_ids())
-        data = _pool_export_xlsx(rows, coded_any_ids, raw_sheets)
+        data = _pool_export_xlsx(rows, coded_any_ids)
         split = _pool_export_sheet_rows(rows, coded_any_ids)
         st.download_button(
             _t("下载义位池分表导出（xlsx）", "Download pool export (xlsx)")
-            + f"（保留 {len(split['保留'])} / 剔除 {len(split['剔除'])} / "
-              f"未处理 {len(split['未处理'])}"
-            + (f" / 原始数据 {len(raw_sheets)} 页" if raw_sheets else "")
-            + "）",
+            + f"（完整 {len(split['完整义位'])} / 保留 {len(split['保留'])} / "
+              f"剔除 {len(split['剔除'])} / 未处理 {len(split['未处理'])}）",
             data=data,
             file_name=f"义位池分表导出_{date.today().isoformat()}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml"
@@ -573,13 +546,20 @@ def _screening_editor_autosave() -> None:
 
 
 def _render_screening_workbench(roles: set) -> None:
-    """逐条义位甄别判定（过滤 + data_editor 批量保存）。"""
+    """逐条义位甄别判定（batch90：表格单行点选 → 完整信息卡联动）。
+
+    Streamlit 硬约束：可编辑表格（data_editor）不支持行点选事件，只读
+    表格（dataframe）不支持单元格编辑——二者不能合体。故判定编辑分流：
+    主路径 = 点选行 → 完整信息卡内逐行编辑保存；备用 = 跨行批量网格
+    （原 batch70-cont④ 编辑器原样收纳进 expander）。
+    """
     st.markdown(
         f"<h3 style='{HEADER_H3}'>{_t('🔎 甄别工作台', '🔎 Screening Workbench')}</h3>",
         unsafe_allow_html=True)
     st.caption(_t("保留 [+运动][+路径] 实体自主物理自移义位；标记剔除致使移动义、"
-                  "抽象义、隐喻义。",
-                  "Retain self-motion senses; reject causative/abstract/metaphoric."))
+                  "抽象义、隐喻义。点击表格任一行，下方显示该义位完整信息。",
+                  "Retain self-motion senses; reject causative/abstract/"
+                  "metaphoric. Click a row to inspect the full sense below."))
     can_edit = bool(_EDITOR_PLUS & roles)
 
     f1, f2, f3 = st.columns([1, 1.4, 1.4])
@@ -603,7 +583,10 @@ def _render_screening_workbench(roles: set) -> None:
         st.info(_t("没有匹配的义位。", "No matching senses."))
         return
 
-    df = pd.DataFrame([{
+    # 单行点选视图（batch90 ①）：key 绑定过滤器组合——换过滤即换表，
+    # 旧选中态随旧 key 丢弃（避免行集变化后选中行错位到别的义位）
+    pick_key = f"hcd_scr_pick_{sel_status}_{sel_levin}_{kw or ''}"
+    view_df = pd.DataFrame([{
         "id": r["id"],
         "词目": r["verb"],
         "Levin 类别": r["levin_class"] or "",
@@ -611,106 +594,191 @@ def _render_screening_workbench(roles: set) -> None:
         "义位标签": r["sense_label"],
         "释义": (r["definition"] or "")[:_SCREENING_DEF_MAX],
         "状态": r["status"],
-        "剔除原因（勾选）": r["reject_reason"] or "",
-        "剔除原因（手写）": "",
+        "剔除原因": r["reject_reason"] or "",
     } for r in rows])
-    status_opts = ["保留", "剔除"]
-    reason_opts = list(hcd_db.HCD_REJECT_REASONS)
-    colcfg = {
-        "id": st.column_config.NumberColumn(disabled=True),
-        "词目": st.column_config.TextColumn(disabled=True),
-        "Levin 类别": st.column_config.TextColumn(disabled=True),
-        "义项号": st.column_config.TextColumn(disabled=True),
-        "义位标签": st.column_config.TextColumn(disabled=True),
-        "释义": st.column_config.TextColumn(disabled=True),
-        "状态": st.column_config.SelectboxColumn(options=status_opts,
-                                                 required=True),
-        "剔除原因（勾选）": st.column_config.SelectboxColumn(
-            options=reason_opts),
-        "剔除原因（手写）": st.column_config.TextColumn(
-            help="自定义原因——填写则优先于勾选值（五类之外的表述）"),
-    }
+    pick = st.dataframe(
+        view_df, width='stretch', hide_index=True, key=pick_key,
+        selection_mode="single-row", on_select="rerun")
+    sel_rows = list(pick.selection.rows)
+    if sel_rows:
+        _render_sense_detail_card(rows[sel_rows[0]], can_edit)
+    else:
+        st.caption(_t(
+            "👆 点击表格任一行，此处显示该义位完整信息"
+            "（释义/例句/原型边界/双证据备注全字段）。",
+            "Click a row above to inspect the full sense here."))
 
     if not can_edit:
-        st.dataframe(df, width='stretch', hide_index=True)
-        st.caption(_t("甄别判定修改需 editor 及以上权限（当前只读）。"))
+        st.caption(_t("甄别判定修改需 editor 及以上权限（当前只读浏览）。"))
         return
 
-    # 编辑记忆按（行位,列）存储，换过滤条件行集变化会把旧编辑套到别的行
-    # —— key 绑定过滤器组合，换过滤即换编辑器（旧编辑态随旧 key 丢弃）
-    editor_key = (f"hcd_scr_editor_{sel_status}_{sel_levin}_"
-                  f"{kw or ''}_{'edit' if can_edit else 'ro'}")
-    # 自动保存上下文（on_change 回调 diff 落库；batch70-cont④）
-    st.session_state["hcd_scr_active_key"] = editor_key
-    st.session_state["hcd_scr_rows_snapshot"] = {
-        int(r["id"]): {"status": r["status"],
-                       "reason": r["reject_reason"] or None} for r in rows}
-    edited = st.data_editor(
-        df, width='stretch', hide_index=True, num_rows="fixed",
-        column_config=colcfg, key=editor_key,
-        on_change=_screening_editor_autosave if can_edit else None)
-    changed: List[Tuple[int, str, Optional[str]]] = []
-    reject_missing_reason = 0
-    for _, row in edited.iterrows():
-        orig = next(r for r in rows if r["id"] == int(row["id"]))
-        new_status = row["状态"]
-        # 剔除原因双通道：手写非空 → 自定义原因优先；否则用勾选值
-        handwritten = (str(row["剔除原因（手写）"]).strip()
-                       if "剔除原因（手写）" in edited.columns else "")
-        new_reason = handwritten[:128] or row["剔除原因（勾选）"] or None
-        # 需求口径：标记剔除须写剔除原因类型（保留行原因恒空）
-        if new_status == "剔除" and not new_reason:
-            reject_missing_reason += 1
-        if (new_status != orig["status"]
-                or new_reason != (orig["reject_reason"] or None)):
-            changed.append((int(row["id"]), new_status, new_reason))
-    if reject_missing_reason:
-        st.warning(_t(
-            "{n} 条改为「剔除」但未选剔除原因类型——补选后才能保存。",
-            "{n} row(s) set to rejected without a reason — pick one to save.",
-        ).format(n=reject_missing_reason))
-    st.caption(_t(
-        "剔除原因支持两种方式：五类下拉勾选，或「手写」自定义表述（填写则"
-        "优先）；{n} 处待保存。",
-        "Pick a standard reason or type a custom one; {n} pending change(s).",
-    ).format(n=len(changed)))
-    # 完整信息卡：编辑器列宽有限，选中义位看全字段（释义/例句不截断）
-    view_id = st.selectbox(_t("查看义位完整信息", "Inspect sense"),
-                           [int(r["id"]) for r in rows],
-                           format_func=lambda sid: next(
-                               f"{r['verb']}｜义项{r['sense_index']}｜{r['sense_label']}"
-                               for r in rows if int(r["id"]) == sid),
-                           key="hcd_scr_view")
-    _full = next((r for r in rows if int(r["id"]) == view_id), None)
-    if _full:
-        with st.container(border=True):
-            st.markdown(
-                f"**{_full['verb']}（义项{_full['sense_index']}）"
-                f"{_full['sense_label']}**　"
-                + get_badge_html(_full["status"],
-                                 "#2f855a" if _full["status"] == "保留"
-                                 else "#c53030"),
-                unsafe_allow_html=True)
-            st.caption(f"{_t('Levin 类别', 'Levin class')}："
-                       f"{_full['levin_class'] or '—'}"
-                       + (f"　·　{_t('剔除原因', 'Reason')}："
-                          f"{_full['reject_reason']}"
-                          if _full["reject_reason"] else ""))
-            if _full.get("definition"):
-                st.markdown(f"**{_t('OALD10 释义', 'Definition')}**："
-                            f"{_full['definition']}")
-            if _full.get("example"):
-                st.markdown(f"**{_t('典型例句', 'Example')}**：*{_full['example']}*")
-    if st.button(_t("保存判定修改（单元格提交时已自动保存）",
-                    "Save judgment changes"),
-                 key="hcd_btn_save_judgment",
-                 disabled=not changed or reject_missing_reason > 0):
+    _render_screening_batch_editor(rows, sel_status, sel_levin, kw)
+
+
+def _render_sense_detail_card(full: Dict[str, Any], can_edit: bool) -> None:
+    """选中义位完整信息卡（batch90 ②：点选联动；全字段不截断）。"""
+    with st.container(border=True):
+        st.markdown(
+            f"**{full['verb']}（义项{full['sense_index']}）"
+            f"{full['sense_label']}**　"
+            + get_badge_html(full["status"],
+                             "#2f855a" if full["status"] == "保留"
+                             else "#c53030"),
+            unsafe_allow_html=True)
+        st.caption(f"{_t('Levin 类别', 'Levin class')}："
+                   f"{full['levin_class'] or '—'}"
+                   + (f"　·　{_t('剔除原因', 'Reason')}："
+                      f"{full['reject_reason']}"
+                      if full["reject_reason"] else ""))
+        if full.get("definition"):
+            st.markdown(f"**{_t('OALD10 释义', 'Definition')}**："
+                        f"{full['definition']}")
+        if full.get("example"):
+            st.markdown(f"**{_t('典型例句', 'Example')}**：*{full['example']}*")
+        if full.get("membership"):
+            member = full["membership"]
+            if full.get("membership_note"):
+                member += f"（{full['membership_note']}）"
+            st.caption(f"{_t('原型/边界成员', 'Membership')}：{member}")
+        if full.get("dual_evidence_note"):
+            st.caption(f"{_t('双证据备注', 'Dual-evidence note')}："
+                       f"{full['dual_evidence_note']}")
+        if can_edit:
+            _render_sense_judgment_editor(full)
+
+
+def _render_sense_judgment_editor(full: Dict[str, Any]) -> None:
+    """卡内逐行判定编辑（batch90 ②：状态 + 剔除原因双通道；即点即存）。
+
+    原因双通道与批量网格同一口径：手写非空优先，其次勾选值；标记剔除
+    须有原因（保留行原因由库侧恒清）。
+    """
+    sid = int(full["id"])
+    c1, c2, c3 = st.columns([0.8, 1.4, 1.4])
+    with c1:
+        new_status = st.selectbox(
+            _t("状态", "Status"), ["保留", "剔除"],
+            index=0 if full["status"] == "保留" else 1,
+            key=f"hcd_scr_card_status_{sid}")
+    with c2:
+        reason_opts = [""] + list(hcd_db.HCD_REJECT_REASONS)
+        cur_reason = full["reject_reason"] or ""
+        pick_reason = cur_reason if cur_reason in hcd_db.HCD_REJECT_REASONS \
+            else ""
+        card_reason = st.selectbox(
+            _t("剔除原因（勾选）", "Rejection reason"), reason_opts,
+            index=reason_opts.index(pick_reason),
+            format_func=lambda v: v or _t("（未选）", "(none)"),
+            key=f"hcd_scr_card_reason_{sid}")
+    with c3:
+        manual_default = cur_reason if cur_reason and not pick_reason else ""
+        manual = st.text_input(
+            _t("剔除原因（手写，优先）", "Custom reason (wins)"),
+            value=manual_default, key=f"hcd_scr_card_manual_{sid}")
+    if st.button(_t("保存该行判定", "Save this row"),
+                 key=f"hcd_scr_card_save_{sid}", type="primary"):
         if _gate(_EDITOR_PLUS, "甄别判定修改") is None:
             return
-        ok = sum(1 for sid, status, reason in changed
-                 if hcd_db.update_sense_judgment(sid, status, reason))
-        ui_kit.flash(_t("判定保存完成：{n} 条更新。", "Saved {n} judgment(s).").format(n=ok))
-        st.rerun()
+        reason = manual.strip()[:128] or card_reason or None
+        if new_status == "剔除" and not reason:
+            st.warning(_t(
+                "标记「剔除」须先勾选或手写剔除原因。", "A rejection reason "
+                "is required to reject."))
+        elif hcd_db.update_sense_judgment(sid, new_status, reason):
+            ui_kit.flash(_t(
+                "判定已保存：{v}（义项{i}）→ {s}。",
+                "Saved: {v} (sense {i}) → {s}.").format(
+                    v=full["verb"], i=full["sense_index"], s=new_status))
+            st.rerun()
+        else:
+            st.error(_t("保存失败（数据库异常），请重试。", "Save failed (DB error)."))
+
+
+def _render_screening_batch_editor(
+        rows: List[Dict[str, Any]], sel_status: str, sel_levin: str,
+        kw: str) -> None:
+    """跨行批量判定编辑（batch90：原 batch70-cont④ 网格原样收纳进
+    expander——点选视图成为主路径后，批量编辑降为备用通道）。"""
+    with st.expander("✏️ " + _t("批量编辑判定（跨行勾选，单元格提交自动保存）",
+                                "Batch judgment editing"), expanded=False):
+        df = pd.DataFrame([{
+            "id": r["id"],
+            "词目": r["verb"],
+            "Levin 类别": r["levin_class"] or "",
+            "义项号": r["sense_index"],
+            "义位标签": r["sense_label"],
+            "释义": (r["definition"] or "")[:_SCREENING_DEF_MAX],
+            "状态": r["status"],
+            "剔除原因（勾选）": r["reject_reason"] or "",
+            "剔除原因（手写）": "",
+        } for r in rows])
+        status_opts = ["保留", "剔除"]
+        reason_opts = list(hcd_db.HCD_REJECT_REASONS)
+        colcfg = {
+            "id": st.column_config.NumberColumn(disabled=True),
+            "词目": st.column_config.TextColumn(disabled=True),
+            "Levin 类别": st.column_config.TextColumn(disabled=True),
+            "义项号": st.column_config.TextColumn(disabled=True),
+            "义位标签": st.column_config.TextColumn(disabled=True),
+            "释义": st.column_config.TextColumn(disabled=True),
+            "状态": st.column_config.SelectboxColumn(options=status_opts,
+                                                     required=True),
+            "剔除原因（勾选）": st.column_config.SelectboxColumn(
+                options=reason_opts),
+            "剔除原因（手写）": st.column_config.TextColumn(
+                help="自定义原因——填写则优先于勾选值（五类之外的表述）"),
+        }
+        # 编辑记忆按（行位,列）存储，换过滤条件行集变化会把旧编辑套到别的行
+        # —— key 绑定过滤器组合，换过滤即换编辑器（旧编辑态随旧 key 丢弃）
+        editor_key = (f"hcd_scr_editor_{sel_status}_{sel_levin}_"
+                      f"{kw or ''}_edit")
+        # 自动保存上下文（on_change 回调 diff 落库；batch70-cont④）
+        st.session_state["hcd_scr_active_key"] = editor_key
+        st.session_state["hcd_scr_rows_snapshot"] = {
+            int(r["id"]): {"status": r["status"],
+                           "reason": r["reject_reason"] or None} for r in rows}
+        edited = st.data_editor(
+            df, width='stretch', hide_index=True, num_rows="fixed",
+            column_config=colcfg, key=editor_key,
+            on_change=_screening_editor_autosave)
+        changed: List[Tuple[int, str, Optional[str]]] = []
+        reject_missing_reason = 0
+        for _, row in edited.iterrows():
+            orig = next(r for r in rows if r["id"] == int(row["id"]))
+            new_status = row["状态"]
+            # 剔除原因双通道：手写非空 → 自定义原因优先；否则用勾选值
+            handwritten = (str(row["剔除原因（手写）"]).strip()
+                           if "剔除原因（手写）" in edited.columns else "")
+            new_reason = handwritten[:128] or row["剔除原因（勾选）"] or None
+            # 需求口径：标记剔除须写剔除原因类型（保留行原因恒空）
+            if new_status == "剔除" and not new_reason:
+                reject_missing_reason += 1
+            if (new_status != orig["status"]
+                    or new_reason != (orig["reject_reason"] or None)):
+                changed.append((int(row["id"]), new_status, new_reason))
+        if reject_missing_reason:
+            st.warning(_t(
+                "{n} 条改为「剔除」但未选剔除原因类型——补选后才能保存。",
+                "{n} row(s) set to rejected without a reason — pick one to "
+                "save.",
+            ).format(n=reject_missing_reason))
+        st.caption(_t(
+            "剔除原因支持两种方式：五类下拉勾选，或「手写」自定义表述（填写则"
+            "优先）；{n} 处待保存。",
+            "Pick a standard reason or type a custom one; {n} pending "
+            "change(s).",
+        ).format(n=len(changed)))
+        if st.button(_t("保存判定修改（单元格提交时已自动保存）",
+                        "Save judgment changes"),
+                     key="hcd_btn_save_judgment",
+                     disabled=not changed or reject_missing_reason > 0):
+            if _gate(_EDITOR_PLUS, "甄别判定修改") is None:
+                return
+            ok = sum(1 for sid, status, reason in changed
+                     if hcd_db.update_sense_judgment(sid, status, reason))
+            ui_kit.flash(_t("判定保存完成：{n} 条更新。",
+                            "Saved {n} judgment(s).").format(n=ok))
+            st.rerun()
 
 
 # ============================================
@@ -744,13 +812,20 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
     coder_opts = [int(me["id"])] + [int(u["id"]) for u in coder_users
                                     if int(u["id"]) != int(me["id"])]
     coder_names = _user_name_map()
+    # batch90：标签渲染时冻结（batch88 数据重灌后 AppTest 存取错位暴露）——
+    # format_func 每次访问实时调 _t 的话，AppTest 渲染期构建的选项标签与
+    # 访问期的语言态可能错位（'我（admin）' is not in list）；同一渲染轮内
+    # 语言恒定，冻结即稳定
+    coder_fmt = {}
+    for cid in coder_opts:
+        coder_fmt[cid] = (
+            _t("我（{name}）", "Me ({name})").format(
+                name=coder_names.get(cid, cid)) if cid == int(me["id"])
+            else coder_names.get(cid, str(cid)))
     coder_id = st.selectbox(
         _t("标注人", "Annotator"),
         coder_opts,
-        format_func=lambda cid: (
-            _t("我（{name}）", "Me ({name})").format(
-                name=coder_names.get(cid, cid)) if cid == int(me["id"])
-            else coder_names.get(cid, str(cid))),
+        format_func=lambda cid: coder_fmt.get(cid, str(cid)),
         key="hcd_ann_coder")
     coding_as_other = coder_id != int(me["id"])
     if coding_as_other:
