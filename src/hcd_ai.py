@@ -1,7 +1,7 @@
 """人机协同建模平台 —— AI 预标注（先 AI 草稿、人工审核定稿）。
 
 口径（需求步骤 2「先 AI 标注 人工审核，减少工作量」与步骤 5「AI 仅给出
-参考草稿」同源）：AI 按 18 项编码手册对单个义位生成**建议编码**，写入
+参考草稿」同源）：AI 按 19 项编码手册对单个义位生成**建议编码**，写入
 表单草稿供人工逐项审核/修改——**保存与署名永远由人工完成**（coder=标注人，
 editor=操作人；版本快照含 ai_prefill 标记）。
 
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 def _build_prompt(sense_row: Dict[str, Any]) -> str:
     """编码手册 + 义位证据 → 预标注提示词（JSON 输出约束）。"""
     lines = ["你是词典学标注员。请根据编码手册，为下列英语移动动词义位"
-             "给出 18 项语义特征的编码建议。", "",
+             "给出 19 项语义特征的编码建议。", "",
              "【编码手册（判定标准/典型示例/易错点/取值域）】"]
     for feat in HCD_FEATURES:
         domain = "、".join(f"{v}={d}" for v, d in feat.get("options", [])) \
@@ -39,7 +39,7 @@ def _build_prompt(sense_row: Dict[str, Any]) -> str:
               f"OALD10 释义：{sense_row.get('definition') or '—'}",
               f"典型例句：{sense_row.get('example') or '—'}", "",
               "【输出要求】只输出一个 JSON 对象，键为特征码"
-              "（P1..P5/M1a..M1d/M2/M3a..M3d/C1/A1..A3 共 18 项），"
+              "（P1..P5/M1a..M1d/M2/M3a..M3d/M4/C1/A1..A3 共 19 项），"
               "值为该特征取值域内的整数。不要输出任何其他文字。"]
     return "\n".join(lines)
 
@@ -109,5 +109,5 @@ def ai_precode_sense(sense_row: Dict[str, Any]) -> Optional[Dict[str, int]]:
         logger.warning("AI 预标注：无合法建议项")
         return None
     logger.info(f"AI 预标注：{sense_row.get('verb')} 返回 "
-                f"{len(suggestion)}/18 项合法建议")
+                f"{len(suggestion)}/19 项合法建议")
     return suggestion

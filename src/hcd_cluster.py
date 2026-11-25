@@ -1,6 +1,6 @@
 """人机协同建模平台 —— 步骤 4 语义分析（Gower/UPGMA/谱系树/MDS/原型/G3 锁定）。
 
-数据链：hcd_feature_codings（主标注者编码，15 聚类码齐全）→ load_hcd_matrix
+数据链：hcd_feature_codings（主标注者编码，16 聚类码齐全）→ load_hcd_matrix
    → gower_matrix（复用 cluster_analysis 纯函数）→ linkage（average=UPGMA）
    → dendro dict（键契约对齐 build_dendrogram_data，谱系树渲染可直接消费）
    → recut_clusters（k 滑块交互切割，复用）→ compute_hcd_typicality
@@ -12,9 +12,9 @@ linkage_from_distance_matrix/recut_clusters/medoid_index/assign_tiers/
 classical_mds_coordinates/build_sense_graph_data/next_interactive_version），
 不走其 cs_* 取数与 categories 表依赖——两套研究工具不共键的纪律同 hcd_db。
 value_types/ranges 直接派生自 hcd_db.HCD_FEATURES（单一事实源），**不建
-configs 范畴包**：hcd 的 15 个特征码与 motion 全同，建包会进 CATEGORIES()
-与 template_engine.resolve_pack 的重合度扫描（码全同 → 先扫到者赢的误配
-风险），hcd 直传参数即可。
+configs 范畴包**：hcd 在 motion 15 码上新增 M4 运动速度（共 16 列），建包会
+进 CATEGORIES() 与 template_engine.resolve_pack 的重合度扫描（与既有包高度
+重合 → 先扫到者赢的误配风险），hcd 直传参数即可。
 
 页面闸门（hcd_platform_page tab④）：编码完整率 100% 硬闸（未齐提示去②补标）；
 α 信度达标（hcd_db.batch_has_passed）为 G3 锁定的硬前置——未达标可探索计算
@@ -73,7 +73,7 @@ except ImportError:  # pragma: no cover —— 环境差异分支
 
 
 def _clustering_value_types() -> Tuple[Dict[str, str], Dict[str, Tuple[float, float]]]:
-    """15 个聚类码的 value_type 与 ordinal ranges（hcd_db.HCD_FEATURES 派生）。"""
+    """16 个聚类码的 value_type 与 ordinal ranges（hcd_db.HCD_FEATURES 派生）。"""
     value_types: Dict[str, str] = {}
     ranges: Dict[str, Tuple[float, float]] = {}
     for feat in hcd_db.HCD_FEATURES:
@@ -97,9 +97,9 @@ def load_hcd_matrix(coder_id: Optional[int] = None) -> Dict[str, Any]:
     """主标注者编码 → 聚类矩阵（完整率闸在返回值里，页面据此拦截）。
 
     Returns:
-        {"ok": 完整率 100%（所有保留义位 15 码齐全）, "members": [...],
+        {"ok": 完整率 100%（所有保留义位 16 码齐全）, "members": [...],
          "incomplete": 缺码义位数, "total": 保留义位数,
-         "value_types": {...15 码}, "ranges": {ordinal 码: (min, max)}}；
+         "value_types": {...16 码}, "ranges": {ordinal 码: (min, max)}}；
         members 元素 {sense_id, verb, sense_no, sense_label, levin_class,
         features}——键名与 cluster_analysis 的 cs 成员 dict 对齐（sense_no
         即 hcd 的 sense_index），谱系树/MDS 渲染契约直接兼容。

@@ -551,18 +551,18 @@ PAGE_GUIDES: Dict[str, Dict[str, Any]] = {
     "hcd": {
         "label": "🤝 人机协同建模",
         "purpose": "人机协同范畴化词典建模平台（英语移动动词试点，Levin 51 · 290 自移义位）："
-                   "义位导入与甄别 → 18 项语义特征标注 → Krippendorff's α 信度核验 → "
+                   "义位导入与甄别 → 19 项语义特征标注 → Krippendorff's α 信度核验 → "
                    "Gower/UPGMA 聚类与谱系树交互切割 → medoid 原型三分位 + MDS 义位图谱 → "
                    "G3 分立复核锁定 → 母图式与释义模板 → 复现材料导出，七步全链实装。",
         "principle": [
             "最小单元是义位 sense，不导入词目：保留 [+运动][+路径] 实体自主物理自移义位，"
             "标记剔除致使移动义、抽象义、隐喻义；只把保留义位送入标注环节。",
-            "18 项特征 = P5 路径 + M9 主体/情态/介质 + C1 动因共 15 列进 Gower 矩阵；"
+            "19 项特征 = P5 路径 + M10 主体/行进样态/介质/速度 + C1 动因共 16 列进 Gower 矩阵；"
             "A1-A3 构式论元 3 列仅核验、禁止参与聚类（规避循环论证，用于聚类后核验句法行为）。",
             "双人标注走平台内协同（不隔离）：主标注者全量编码，副标注者对抽样批次独立补标；"
             "每条修改版本留痕（hcd_coding_versions 快照）。",
             "信度 = 分层随机抽样（默认 50 条、按 Levin 亚类分层、seed 留档可复现）跑 "
-            "Krippendorff's α：逐特征按 value_type（P4/P5/M2/C1=ordinal，其余 nominal），"
+            "Krippendorff's α：逐特征按 value_type（P4/P5/M2/M4/C1=ordinal，其余 nominal），"
             "overall = 可算特征 α 的均值；α≥0.7 达标，达标后才开放最终特征矩阵导出。",
             "与范畴深挖 cs_* 刻意分表：d2 编码手册与 d1 特征语义不同（P5 一为路径构型"
             "一为速度，M3 介质划分亦不同），共表会搅乱两套研究工具；本域 9 张 hcd_* 表"
@@ -580,8 +580,9 @@ PAGE_GUIDES: Dict[str, Dict[str, Any]] = {
         ],
         "steps": [
             "① 管理员上传两个 d2 xlsx 完成义位池与元数据导入；editor+ 在甄别工作台"
-            "逐条核对/翻转保留-剔除判定并保存；",
-            "② 选保留义位，对照每个控件的判定标准/示例/易错点气泡给 18 项赋值"
+            "逐条核对/翻转判定并保存（状态三值：未处理=尚未人工处理确认，退出标注池；"
+            "保留/剔除=已确认判定，可随时退回未处理）；",
+            "② 选保留义位，对照每个控件的判定标准/示例/易错点气泡给 19 项赋值"
             "（M1/M3 哑变量多选，A 组仅核验），保存后版本留痕可回看；"
             "「AI 初始标注」预填人工审核：未编码义位自动载入 AI 草稿（-3）预选，"
             "逐项核对后保存归当前标注人账号，与 AI 版并存供③比对；"
@@ -912,7 +913,7 @@ def render_page_usage_guide(page_key: str) -> None:
 
     # label 过 t()：PAGE_GUIDES 的 13 个页面实名已收进 i18n.ZH_EN（批次 47），
     # en 态自动查表显示英文页名；未收录的 label 回落中文原文（渐进式口径）
-    with st.expander(f"📖 {t('使用说明', 'Usage Guide')} —— {t(guide['label'])}", expanded=False):
+    with st.expander(f"📖 {t('使用说明', 'Usage Guide')} —— {t(guide['label'])}", expanded=False, on_change="rerun"):
         st.markdown(f"**{t('这一页做什么', 'What this page does')}:** {_g('purpose')}")
 
         if _g("principle"):

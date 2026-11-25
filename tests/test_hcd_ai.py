@@ -1,6 +1,6 @@
 """hcd_ai AI 预标注测试（src/hcd_ai.py）—— mock LLM 客户端，不触网。
 
-覆盖：prompt 组装（18 项手册入句）/ JSON 解析（围栏剥离、多余键忽略、
+覆盖：prompt 组装（19 项手册入句）/ JSON 解析（围栏剥离、多余键忽略、
 取值域校验）/ ai_precode_sense 失败路径 fail-open（供应商未配置、调用
 异常、无合法建议）。
 """

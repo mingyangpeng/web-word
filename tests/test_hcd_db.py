@@ -78,11 +78,11 @@ def hcd_sandbox(monkeypatch):
 # ============================================
 
 class TestFeatureConstants:
-    """HCD_FEATURES 常量契约：18 项 / 15 列聚类 / A 组仅核验 / 手册字段齐全。"""
+    """HCD_FEATURES 常量契约：19 项 / 16 列聚类 / A 组仅核验 / 手册字段齐全。"""
 
-    def test_18_codes_15_clustering(self):
-        assert len(hcd_db.HCD_CODES) == 18
-        assert len(hcd_db.HCD_CLUSTERING_CODES) == 15
+    def test_19_codes_16_clustering(self):
+        assert len(hcd_db.HCD_CODES) == 19
+        assert len(hcd_db.HCD_CLUSTERING_CODES) == 16
         assert all(not c.startswith("A") for c in hcd_db.HCD_CLUSTERING_CODES)
         assert {c for c in hcd_db.HCD_CODES if c.startswith("A")} == \
             {"A1", "A2", "A3"}
@@ -101,10 +101,27 @@ class TestFeatureConstants:
         assert hcd_db.HCD_FEATURE_TYPE["P4"] == "ordinal"
         assert hcd_db.HCD_FEATURE_TYPE["P5"] == "ordinal"
         assert hcd_db.HCD_FEATURE_TYPE["M2"] == "ordinal"
+        assert hcd_db.HCD_FEATURE_TYPE["M4"] == "ordinal"
         assert hcd_db.HCD_FEATURE_TYPE["C1"] == "ordinal"
         assert hcd_db.HCD_FEATURE_TYPE["P1"] == "nominal"
         assert hcd_db.HCD_FEATURE_TYPE["M1a"] == "nominal"
         assert hcd_db.HCD_FEATURE_TYPE["A1"] == "nominal"
+
+    def test_m2_label_and_m4_speed_salience(self):
+        """batch92：M2 四字改名「行进样态」；M4 速度凸显属性 0/1/2 入聚类。"""
+        by_code = {f["code"]: f for f in hcd_db.HCD_FEATURES}
+        assert by_code["M2"]["label"] == "M2 行进样态"
+        m4 = by_code["M4"]
+        assert m4["label"] == "M4 运动速度"
+        assert m4["kind"] == "value" and m4["value_type"] == "ordinal"
+        assert [v for v, _ in m4["options"]] == [2, 1, 0]
+        assert "不凸显" in m4["options"][2][1]
+        assert "低速" in m4["options"][1][1]
+        assert "高速" in m4["options"][0][1]
+        assert all(k in m4["standard"] for k in ("快慢", "不凸显", "低速", "高速"))
+        assert all(w in m4["examples"] for w in ("walk", "creep", "dash"))
+        assert "M4" in hcd_db.HCD_CLUSTERING_CODES
+        assert set(hcd_db._option_domain("M4")) == {0, 1, 2}
 
 
 class TestSampleSenses:
@@ -186,7 +203,7 @@ class TestHcdDbIntegration:
         assert hcd_db.ensure_hcd_tables() is True
         assert hcd_db.ensure_hcd_tables() is True  # 幂等
         assert hcd_db.get_pool_stats() == {
-            "total": 0, "kept": 0, "rejected": 0, "coded": 0,
+            "total": 0, "kept": 0, "rejected": 0, "unprocessed": 0, "coded": 0,
             "coded_real": 0, "coded_ai": 0, "coded_demo": 0}
 
     def test_reject_reason_width_migration(self, hcd_sandbox):
@@ -236,6 +253,31 @@ class TestHcdDbIntegration:
                    if r["verb"] == "advance")
         assert adv["status"] == "保留", "重导入不得覆盖平台内人工判定"
         assert adv["definition"] == "updated def"
+
+    def test_unprocessed_status_roundtrip(self, hcd_sandbox):
+        """batch91：未处理状态——无判定来源默认未处理 + 撤回确认往返。"""
+        hcd_db.ensure_hcd_tables()
+        # 无 status 字段的导入行 → 默认未处理（尚未人工确认，不进保留清单）
+        no_judgment = {k: v for k, v in _sense("walk", "1", "步行义").items()
+                       if k != "status"}
+        assert hcd_db.upsert_senses([no_judgment])["inserted"] == 1
+        row = hcd_db.list_senses()[0]
+        assert row["status"] == "未处理"
+        sid = int(row["id"])
+
+        # 确认 → 保留 → 剔除 → 撤回未处理（原因恒清）
+        assert hcd_db.update_sense_judgment(sid, "保留", None)
+        assert hcd_db.update_sense_judgment(sid, "剔除", "非位移义")
+        assert hcd_db.update_sense_judgment(sid, "未处理", None)
+        back = hcd_db.list_senses()[0]
+        assert back["status"] == "未处理" and back["reject_reason"] is None
+        # 非法状态仍拒绝落库
+        assert hcd_db.update_sense_judgment(sid, "草稿", None) is False
+
+        # 池统计：未处理计入 total/unprocessed，不进 kept/rejected
+        stats = hcd_db.get_pool_stats()
+        assert stats["total"] == 1 and stats["unprocessed"] == 1
+        assert stats["kept"] == 0 and stats["rejected"] == 0
 
     def test_save_coding_and_versions(self, hcd_sandbox):
         hcd_db.ensure_hcd_tables()
@@ -403,6 +445,36 @@ class TestHcdDbIntegration:
         assert all(r["coding_note"] == f"备注-{r['verb']}" for r in matrix)
 
 
+    def test_legacy_dummy_zeros_read_as_unselected(self, hcd_sandbox):
+        """存量只写 1 不写 0 的哑变量：读面补 0，不改库，矩阵闸放行。
+
+        batch94（M4 补标）：历史导入留下 M1a=1 但 M1b/c/d 无行的数据，
+        页面此前显示「未标注」且步骤 4 完整率闸误判；零值只在读取时展开。
+        """
+        hcd_db.ensure_hcd_tables()
+        hcd_db.upsert_senses([_sense("amble", "1", "缓行义")])
+        sid = int(hcd_db.list_senses()[0]["id"])
+        legacy = ["P1", "P2", "P3", "P4", "P5", "M1a", "M2", "M4", "C1"]
+        for code in legacy:
+            value = 1 if code == "M1a" else 0
+            assert hcd_db.save_coding(sid, 7, {"features": {code: value}},
+                                      partial=True)
+        coding = hcd_db.get_coding(sid, 7)["features"]
+        # 表单视角：M1 组已有落码 → 未选子项补 0；M3 组从未判读 → 保持缺失
+        for code in ("M1a", "M1b", "M1c", "M1d"):
+            assert code in coding
+        assert coding["M1a"] == 1 and coding["M1b"] == 0
+        assert not any(code in coding for code in ("M3a", "M3b", "M3c", "M3d"))
+        # 矩阵/闸门视角：全零 M3 组合法，16 聚类列齐全
+        matrix = hcd_cluster.load_hcd_matrix(7)
+        assert matrix["ok"] is True and matrix["incomplete"] == 0
+        # 读面补零不写库：显式编码行数仍是原样
+        with db.get_db_cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM hcd_feature_codings "
+                        "WHERE sense_id=%s AND coder_id=%s", (sid, 7))
+            assert cur.fetchone()["n"] == len(legacy)
+
+
 class TestFailOpen:
     """降级纪律：DB 不可用时读面返回安全默认值，不抛到页面层。"""
 
@@ -414,7 +486,7 @@ class TestFailOpen:
     def test_reads_fail_open(self, monkeypatch):
         self._kill_db(monkeypatch)
         assert hcd_db.get_pool_stats() == {
-            "total": 0, "kept": 0, "rejected": 0, "coded": 0,
+            "total": 0, "kept": 0, "rejected": 0, "unprocessed": 0, "coded": 0,
             "coded_real": 0, "coded_ai": 0, "coded_demo": 0}
         assert hcd_db.list_senses() == []
         assert hcd_db.get_sense(1) is None

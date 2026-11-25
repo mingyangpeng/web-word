@@ -69,17 +69,17 @@ d2 义位是研究者自己的切分体系（义位标签是主标识），与�
 `sense_id FK(CASCADE) + feature_code VARCHAR(8) + value TINYINT +
 in_clustering TINYINT(1) + coder_id INT`，UNIQUE `(sense_id, feature_code, coder_id)`
 
-- **长表不宽列**：加特征零改表（category_study 同款论证）；d2 宽表 290×18 在
-  平台②保存时转 18 行写入；
+- **长表不宽列**：加特征零改表（category_study 同款论证）；d2 源宽表 290×18
+  在平台②按内置手册 19 项（含新增 M4 运动速度，源 xlsx 无此列）转 19 行写入；
 - `value TINYINT 0/1/2` 对齐编码手册取值域；`in_clustering` 冗余落列（A*=0）：
-  查询「进聚类的 15 列」不必每次按前缀判断；
+  查询「进聚类的 16 列」不必每次按前缀判断；
 - UNIQUE 三列 = 覆盖更新语义（save_coding upsert，一人一义位一特征恒一行）；
 - 值域校验双层：data 层 `_validate_payload` 按每特征 options 域收紧
-  （P1 只收 0/1，P4/P5/M2/C1 收 0/1/2），页面控件另有交互约束。
+  （P1 只收 0/1，P4/P5/M2/M4/C1 收 0/1/2），页面控件另有交互约束。
 
 ### `hcd_coding_versions`（版本留痕）
 `sense_id + coder_id + payload JSON + editor_id`。**整包快照**而非逐特征 diff 行：
-18 项一次保存是原子动作，快照可整体回放，相邻快照即 diff——对应需求
+19 项一次保存是原子动作，快照可整体回放，相邻快照即 diff——对应需求
 「平台留存每一条修改版本记录」。双证据备注（sense 级、per coder）寄存在
 payload.note，由最新快照读出，不另建表。
 

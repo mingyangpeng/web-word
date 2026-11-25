@@ -5,7 +5,7 @@
   ① 义位导入与甄别 —— file_uploader 导入预处理 Excel（义位池 + 原型/边界），
      逐条甄别判定（保留 [+运动][+路径] 物理自移 / 标记剔除），生成有效义位清单；
      最小单元是义位 sense，不导入词目。只把保留义位送入②。
-  ② 语义特征标注 —— 编码手册（18 项：P5+M9+C1 共 15 项进聚类，A1-A3 构式论元
+  ② 语义特征标注 —— 编码手册（19 项：P5+M10+C1 共 16 项进聚类，A1-A3 构式论元
      3 项仅核验、禁止参与聚类），双人平台内协同标注（不隔离），每条修改版本留痕。
   ③ 信度核验 —— 分层随机抽样批次（默认 50 条、seed 留档可复现），副标注者
      平台内补标，Krippendorff's α（复用 reliability.compute_alpha），α≥0.7 达标，
@@ -36,7 +36,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 import streamlit as st
 
-from src import hcd_ai, hcd_cluster, hcd_db, hcd_template, ui_kit
+from src import (hcd_ai, hcd_cluster, hcd_db, hcd_template,
+                 hcd_typicality, ui_kit)
 from src.mysql_db import (get_corpus_schema_evidence,  # ⑥ 语料证据只读小段
                           get_corpus_schema_scores, get_corpus_word_stats)
 from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 hcd 链路）
@@ -64,9 +65,12 @@ _REVISE_ROLES = {"editor", "reviewer", "dict_admin"}
 
 # 甄别工作台显示列（释义截断展示，完整内容在义位卡/导出里）
 _SCREENING_DEF_MAX = 60
+# 跨行批量编辑判定（expander 网格）屏蔽开关——置 True 可恢复备用通道
+_SCREENING_BATCH_EDITOR_ENABLED = False
 
-# batch90：义位池分表导出——页序（完整义位=全库全字段镜像 + 三张状态分表）
-_POOL_EXPORT_SHEETS = ("完整义位", "保留", "剔除", "未处理")
+# batch91：义位池分表导出——页序（完整义位=全库全字段镜像 + 四张状态分表；
+# 未处理=甄别状态未处理；待落码=保留但无人落码，原「未处理」页口径更名）
+_POOL_EXPORT_SHEETS = ("完整义位", "保留", "剔除", "未处理", "待落码")
 
 
 def _pool_export_row(r: Dict[str, Any]) -> Dict[str, Any]:
@@ -92,20 +96,23 @@ def _pool_export_row(r: Dict[str, Any]) -> Dict[str, Any]:
 def _pool_export_sheet_rows(
         senses: List[Dict[str, Any]],
         coded_any_ids: set) -> Dict[str, List[Dict[str, Any]]]:
-    """按导出页切分义位池行集（纯函数，供沙箱测试锚定口径）。
+    """按导出页切分义位池行集（纯函数，供沙箱测试锚定口径；batch91 五页）。
 
-    完整义位 = 全库全行（含剔除行——单一事实源镜像）；保留 / 剔除按状态
-    直切；未处理 = 保留但任何标注者（含 AI/演示）均未落码。各页保持
-    list_senses 的词目+义项号稳定排序。
+    完整义位 = 全库全行（含剔除行——单一事实源镜像）；保留 / 剔除 /
+    未处理按状态直切（未处理 = 尚未人工处理确认）；待落码 = 保留但任何
+    标注者（含 AI/演示）均未落码。各页保持 list_senses 的词目+义项号
+    稳定排序。
     """
     retained = [r for r in senses if r["status"] == "保留"]
     rejected = [r for r in senses if r["status"] == "剔除"]
+    unprocessed = [r for r in senses if r["status"] == "未处理"]
     pending = [r for r in retained if int(r["id"]) not in coded_any_ids]
     return {
         "完整义位": [_pool_export_row(r) for r in senses],
         "保留": [_pool_export_row(r) for r in retained],
         "剔除": [_pool_export_row(r) for r in rejected],
-        "未处理": [_pool_export_row(r) for r in pending],
+        "未处理": [_pool_export_row(r) for r in unprocessed],
+        "待落码": [_pool_export_row(r) for r in pending],
     }
 
 
@@ -121,55 +128,28 @@ def _pool_export_xlsx(senses: List[Dict[str, Any]],
     return buf.getvalue()
 
 
-# batch89：② 标注工作台分表导出——页序（全部 / 已标注 / 未标注，按所选标注人）
-_ANN_EXPORT_SHEETS = ("全部", "已标注", "未标注")
+def _checklist_export_rows(
+        rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """清单导出行构型（batch91 纯函数锚）：ID/义位/Levin/标注状态/AI 初始标注。
 
-
-def _ann_export_row(i: int, s: Dict[str, Any], feats: Dict[str, int],
-                    note: Optional[str], coder_name: str) -> Dict[str, Any]:
-    """标注表导出统一行构型（全部/已标注/未标注三页共用；与最终特征矩阵
-    列序一致——前 7 元数据列 + 18 编码列 + 备注/标注人，未编码特征留空）。"""
-    return {
-        "序号": i, "词目": s["verb"], "Levin 类别": s["levin_class"] or "",
-        "OALD10 义项号": s["sense_index"], "义位标签": s["sense_label"],
-        "OALD10 释义": s["definition"] or "",
-        "OALD10 典型例句": s["example"] or "",
-        **{c: feats.get(c) for c in hcd_db.HCD_CODES},
-        "双证据备注": note or "",
-        "标注者": coder_name,
-    }
-
-
-def _ann_export_sheet_rows(
-        matrix_rows: List[Dict[str, Any]],
-        coder_name: str) -> Dict[str, List[Dict[str, Any]]]:
-    """按导出页切分标注矩阵行集（纯函数，沙箱测试锚定口径）。
-
-    matrix_rows = get_matrix_rows(coder_id)（保留义位 × 已编码特征宽表）。
-    已标注 = features 含任意 HCD_CODES 码（与清单 ✅ 口径一致：任一特征
-    落码即算已标——部分编码也在已标注页，未标注页只剩从未落码的义位）。
+    入参 = 清单当前视图行（已按 全部/仅已标注/仅未标注 过滤）。标注状态按
+    所选标注人的落码派生（与清单勾选框同口径，非手勾状态）；无 AI 初始
+    标注显示 —。
     """
-    all_rows: List[Dict[str, Any]] = []
-    coded: List[Dict[str, Any]] = []
-    uncoded: List[Dict[str, Any]] = []
-    for i, r in enumerate(matrix_rows, start=1):
-        feats = r.get("features") or {}
-        row = _ann_export_row(i, r, feats, r.get("coding_note"), coder_name)
-        all_rows.append(row)
-        (coded if any(c in feats for c in hcd_db.HCD_CODES)
-         else uncoded).append(row)
-    return {"全部": all_rows, "已标注": coded, "未标注": uncoded}
+    return [{"ID": int(r["id"]), "义位": r["义位"], "Levin": r["Levin"],
+             "标注状态": "已标注" if r["已标注"] else "未标注",
+             "AI 初始标注": r["AI 初始标注"] or "—"} for r in rows]
 
 
-def _ann_export_xlsx(matrix_rows: List[Dict[str, Any]],
-                     coder_name: str) -> bytes:
-    """标注表分表导出 xlsx 序列化（单文件三页，页序 = _ANN_EXPORT_SHEETS）。"""
-    split = _ann_export_sheet_rows(matrix_rows, coder_name)
+def _checklist_export_xlsx(rows: List[Dict[str, Any]],
+                           view_name: str) -> bytes:
+    """清单当前视图导出 xlsx 序列化（单页，页名 = 视图名；空视图仍有表头）。"""
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        for name in _ANN_EXPORT_SHEETS:
-            pd.DataFrame(split[name]).to_excel(
-                writer, sheet_name=name, index=False)
+        pd.DataFrame(
+            _checklist_export_rows(rows),
+            columns=["ID", "义位", "Levin", "标注状态", "AI 初始标注"],
+        ).to_excel(writer, sheet_name=view_name, index=False)
     return buf.getvalue()
 
 
@@ -216,7 +196,13 @@ def render_hcd_platform_page() -> None:
         ))
 
     stats = hcd_db.get_pool_stats()
-    tabs = st.tabs([
+    # batch92 页签持久化：st.tabs（1.57）的选中态追踪须显式 on_change="rerun"
+    # （默认 "ignore" 纯前端切换，服务端永远不知道当前页签）；key 的会话值
+    # 是**活动页签标签**、default 接收标签。URL query param 存索引（语言无
+    # 关）：刷新按索引取当前语言标签落回原页签；换语言后旧标签失配由
+    # default（同一索引）兜回。切换即 rerun（各页签内容本就每轮全量渲染，
+    # 只多一次往返）。
+    _hcd_tab_labels = [
         _t("① 义位导入与甄别", "① Sense Import & Screening"),
         _t("② 语义特征标注", "② Feature Coding"),
         _t("③ 信度核验", "③ Reliability Check"),
@@ -224,7 +210,23 @@ def render_hcd_platform_page() -> None:
         _t("⑤ 图式与释义模板", "⑤ Schemas & Templates"),
         _t("⑥ 辅助模块", "⑥ Auxiliary Modules"),
         _t("⑦ 复现材料导出", "⑦ Replication Export"),
-    ])
+    ]
+    try:
+        _default_tab = min(max(int(st.query_params.get("hcd_tab", 0) or 0),
+                               0), len(_hcd_tab_labels) - 1)
+    except (TypeError, ValueError):
+        _default_tab = 0
+    tabs = st.tabs(_hcd_tab_labels, key="hcd_tab",
+                   default=_hcd_tab_labels[_default_tab],
+                   on_change="rerun")
+    try:
+        _cur_label = st.session_state.get("hcd_tab")
+        if _cur_label in _hcd_tab_labels:
+            _cur_idx = _hcd_tab_labels.index(_cur_label)
+            if str(_cur_idx) != st.query_params.get("hcd_tab"):
+                st.query_params["hcd_tab"] = str(_cur_idx)
+    except Exception:  # noqa: BLE001 —— 地址栏同步失败不影响功能
+        pass
     with tabs[0]:
         _render_tab_screening(roles, stats)
     with tabs[1]:
@@ -256,10 +258,10 @@ def _render_header() -> None:
             unsafe_allow_html=True,
         )
         st.caption(_t(
-            "英语移动动词试点（Levin 51 · 290 自移义位）：义位甄别 → 18 项语义特征"
+            "英语移动动词试点（Levin 51 · 290 自移义位）：义位甄别 → 19 项语义特征"
             "标注 → Krippendorff's α 信度核验。最小单元是义位 sense，不是词目。",
             "English motion-verb pilot (Levin 51 · 290 self-motion senses): "
-            "sense screening → 18 semantic features → Krippendorff's α reliability.",
+            "sense screening → 19 semantic features → Krippendorff's α reliability.",
         ))
 
 
@@ -281,11 +283,12 @@ def _dummy_write_value(checked: bool, group_ever_coded: bool) -> Optional[int]:
 
 def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
     """metrics 行 + 导入段（管理员）+ 甄别工作台。"""
-    m1, m2, m3, m4 = st.columns(4)
+    m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric(_t("义位池总数", "Total senses"), stats["total"])
-    m2.metric(_t("保留（有效义位清单）", "Retained"), stats["kept"])
-    m3.metric(_t("剔除", "Rejected"), stats["rejected"])
-    m4.metric(_t("已有人落码", "Coded (any coder)"), stats["coded"])
+    m2.metric(_t("未处理", "Unprocessed"), stats["unprocessed"])
+    m3.metric(_t("保留（有效义位清单）", "Retained"), stats["kept"])
+    m4.metric(_t("剔除", "Rejected"), stats["rejected"])
+    m5.metric(_t("已有人落码", "Coded (any coder)"), stats["coded"])
     # batch73 P2-7 页面侧收尾：构成分列（真实/AI 初始/演示）——演示数据
     # 不混入真实进度展示（coded=去重 sense 合计，三维按 coder 类别计数，
     # 一义位多类落码会同时计入多组，故只作构成展示不求和回写）
@@ -319,25 +322,26 @@ def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
 
 
 def _render_pool_export(roles: set, stats: Dict[str, int]) -> None:
-    """义位池分表导出（batch90）：单 xlsx 四页组——完整义位（全库全字段
-    镜像）/ 保留 / 剔除 / 未处理（保留但尚无任何人落码）。
+    """义位池分表导出（batch91：五页组）——完整义位（全库全字段镜像）/
+    保留 / 剔除 / 未处理（甄别状态=未处理，尚未人工确认）/ 待落码
+    （保留但尚无任何人落码，原「未处理」页口径更名，语义不变）。
 
-    未处理口径：保留义位中尚无任何标注者落码的行（含 AI/演示落码——演示
+    待落码口径：保留义位中尚无任何标注者落码的行（含 AI/演示落码——演示
     编码占位也算已处理，与页面「已有人落码」metrics 同口径）；剔除义位
-    不进未处理（已裁定）。数据源=平台库（含平台内人工判定/翻转），非文件
+    不进待落码（已裁定）。数据源=平台库（含平台内人工判定/翻转），非文件
     回放。
     """
     if stats["total"] == 0:
         return
     with st.expander(f"📤 {_t('义位池分表导出（xlsx）', 'Pool export by sheet')}",
-                     expanded=False):
+                     expanded=False, on_change="rerun"):
         st.caption(_t(
-            "单文件四页组：完整义位（全库全字段，含导入批次与时间戳）/ 保留 / "
-            "剔除 / 未处理（保留但尚无任何人落码，标注工作队列剩余）。"
-            "数据取自平台库（含平台内人工判定），非文件回放。",
+            "单文件五页组：完整义位（全库全字段，含导入批次与时间戳）/ 保留 / "
+            "剔除 / 未处理（尚未人工处理确认）/ 待落码（保留但尚无任何人落码，"
+            "标注工作队列剩余）。数据取自平台库（含平台内人工判定），非文件回放。",
             "One xlsx: full pool (all fields) / retained / rejected / "
-            "pending (retained but uncoded by anyone). Read from the "
-            "platform DB.",
+            "unprocessed (not yet human-confirmed) / to-code (retained but "
+            "uncoded by anyone). Read from the platform DB.",
         ))
         rows = hcd_db.list_senses(limit=5000)
         if not rows:
@@ -349,7 +353,8 @@ def _render_pool_export(roles: set, stats: Dict[str, int]) -> None:
         st.download_button(
             _t("下载义位池分表导出（xlsx）", "Download pool export (xlsx)")
             + f"（完整 {len(split['完整义位'])} / 保留 {len(split['保留'])} / "
-              f"剔除 {len(split['剔除'])} / 未处理 {len(split['未处理'])}）",
+              f"剔除 {len(split['剔除'])} / 未处理 {len(split['未处理'])} / "
+              f"待落码 {len(split['待落码'])}）",
             data=data,
             file_name=f"义位池分表导出_{date.today().isoformat()}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml"
@@ -360,7 +365,7 @@ def _render_pool_export(roles: set, stats: Dict[str, int]) -> None:
 def _render_import_section() -> None:
     """两个上传器：义位池（甄别结果）与编码表（原型/边界 + 备注）。"""
     with st.expander(f"📥 {_t('导入预处理 Excel（d2 资料包）', 'Import preprocessed Excel')}",
-                     expanded=False):
+                     expanded=False, on_change="rerun"):
         st.caption(_t(
             "判定口径：重导入不覆盖已存在义位的保留/剔除状态（平台内人工判定优先"
             "于文件初判）；只补元数据。最小单元是义位 sense。",
@@ -551,22 +556,29 @@ def _render_screening_workbench(roles: set) -> None:
     Streamlit 硬约束：可编辑表格（data_editor）不支持行点选事件，只读
     表格（dataframe）不支持单元格编辑——二者不能合体。故判定编辑分流：
     主路径 = 点选行 → 完整信息卡内逐行编辑保存；备用 = 跨行批量网格
-    （原 batch70-cont④ 编辑器原样收纳进 expander）。
+    （原 batch70-cont④ 编辑器原样收纳进 expander，当前已屏蔽——
+    _SCREENING_BATCH_EDITOR_ENABLED）。
     """
     st.markdown(
         f"<h3 style='{HEADER_H3}'>{_t('🔎 甄别工作台', '🔎 Screening Workbench')}</h3>",
         unsafe_allow_html=True)
     st.caption(_t("保留 [+运动][+路径] 实体自主物理自移义位；标记剔除致使移动义、"
-                  "抽象义、隐喻义。点击表格任一行，下方显示该义位完整信息。",
+                  "抽象义、隐喻义。「未处理」= 该义位尚未经人工处理确认。"
+                  "点击表格任一行，下方显示该义位完整信息。",
                   "Retain self-motion senses; reject causative/abstract/"
-                  "metaphoric. Click a row to inspect the full sense below."))
+                  "metaphoric. \"Unprocessed\" = not yet human-confirmed. "
+                  "Click a row to inspect the full sense below."))
     can_edit = bool(_EDITOR_PLUS & roles)
 
     f1, f2, f3 = st.columns([1, 1.4, 1.4])
     with f1:
-        sel_status = st.selectbox(_t("状态", "Status"),
-                                  [_t("全部", "All"), "保留", "剔除"],
-                                  key="hcd_scr_status")
+        sel_status = st.selectbox(
+            _t("状态", "Status"),
+            [_t("全部", "All")] + list(hcd_db.HCD_SENSE_STATUSES),
+            help=_t("未处理 = 尚未人工处理确认；保留/剔除 = 已确认判定。",
+                    "Unprocessed = not yet confirmed; retained/rejected = "
+                    "confirmed."),
+            key="hcd_scr_status")
     with f2:
         levin_opts = [_t("全部", "All")] + hcd_db.list_levin_classes()
         sel_levin = st.selectbox(_t("Levin 类别", "Levin class"), levin_opts,
@@ -612,18 +624,20 @@ def _render_screening_workbench(roles: set) -> None:
         st.caption(_t("甄别判定修改需 editor 及以上权限（当前只读浏览）。"))
         return
 
-    _render_screening_batch_editor(rows, sel_status, sel_levin, kw)
+    # 跨行批量编辑判定（备用通道）当前屏蔽：判定编辑仅走点选信息卡
+    if _SCREENING_BATCH_EDITOR_ENABLED:
+        _render_screening_batch_editor(rows, sel_status, sel_levin, kw)
 
 
 def _render_sense_detail_card(full: Dict[str, Any], can_edit: bool) -> None:
     """选中义位完整信息卡（batch90 ②：点选联动；全字段不截断）。"""
     with st.container(border=True):
+        badge_color = {"保留": "#2f855a", "剔除": "#c53030"}.get(
+            full["status"], "#718096")  # 未处理 = 灰（尚未人工确认）
         st.markdown(
             f"**{full['verb']}（义项{full['sense_index']}）"
             f"{full['sense_label']}**　"
-            + get_badge_html(full["status"],
-                             "#2f855a" if full["status"] == "保留"
-                             else "#c53030"),
+            + get_badge_html(full["status"], badge_color),
             unsafe_allow_html=True)
         st.caption(f"{_t('Levin 类别', 'Levin class')}："
                    f"{full['levin_class'] or '—'}"
@@ -650,15 +664,21 @@ def _render_sense_detail_card(full: Dict[str, Any], can_edit: bool) -> None:
 def _render_sense_judgment_editor(full: Dict[str, Any]) -> None:
     """卡内逐行判定编辑（batch90 ②：状态 + 剔除原因双通道；即点即存）。
 
-    原因双通道与批量网格同一口径：手写非空优先，其次勾选值；标记剔除
-    须有原因（保留行原因由库侧恒清）。
+    状态三值（batch91）：保留/剔除为确认判定；「未处理」= 撤回人工确认，
+    该义位退出标注池直至再次确认。原因双通道与批量网格同一口径：手写
+    非空优先，其次勾选值；标记剔除须有原因（非剔除行原因由库侧恒清）。
     """
     sid = int(full["id"])
+    status_opts = list(hcd_db.HCD_SENSE_STATUSES)
     c1, c2, c3 = st.columns([0.8, 1.4, 1.4])
     with c1:
         new_status = st.selectbox(
-            _t("状态", "Status"), ["保留", "剔除"],
-            index=0 if full["status"] == "保留" else 1,
+            _t("状态", "Status"), status_opts,
+            index=(status_opts.index(full["status"])
+                   if full["status"] in status_opts else 0),
+            help=_t("未处理 = 尚未人工处理确认（撤回确认后该义位退出标注池）。",
+                    "Unprocessed = not yet confirmed (excluded from coding "
+                    "pool until confirmed)."),
             key=f"hcd_scr_card_status_{sid}")
     with c2:
         reason_opts = [""] + list(hcd_db.HCD_REJECT_REASONS)
@@ -698,9 +718,10 @@ def _render_screening_batch_editor(
         rows: List[Dict[str, Any]], sel_status: str, sel_levin: str,
         kw: str) -> None:
     """跨行批量判定编辑（batch90：原 batch70-cont④ 网格原样收纳进
-    expander——点选视图成为主路径后，批量编辑降为备用通道）。"""
+    expander——点选视图成为主路径后，批量编辑降为备用通道）。
+    当前由 _SCREENING_BATCH_EDITOR_ENABLED=False 屏蔽，不再渲染。"""
     with st.expander("✏️ " + _t("批量编辑判定（跨行勾选，单元格提交自动保存）",
-                                "Batch judgment editing"), expanded=False):
+                                "Batch judgment editing"), expanded=False, on_change="rerun"):
         df = pd.DataFrame([{
             "id": r["id"],
             "词目": r["verb"],
@@ -790,8 +811,17 @@ def _sense_option_label(s: Dict[str, Any]) -> str:
             f"（{s['levin_class'] or '—'}）")
 
 
+def _sense_matches_query(sense: Dict[str, Any], query: str) -> bool:
+    """② 词目查询：大小写不敏感地匹配词目或义位标签（两者任一命中即可）。"""
+    q = (query or "").strip().lower()
+    if not q:
+        return True
+    return (q in str(sense.get("verb") or "").lower()
+            or q in str(sense.get("sense_label") or "").lower())
+
+
 def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
-    """标注工作台：待标批次横幅 + 义位选择 + 18 项编码表单 + 进度。"""
+    """标注工作台：待标批次横幅 + 义位选择 + 19 项编码表单 + 进度。"""
     retained = hcd_db.list_senses(status="保留")
     if not retained:
         st.info(_t("保留义位清单为空——请先在「① 义位导入与甄别」导入。",
@@ -801,7 +831,7 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
     _render_batch_banner(me)
 
     with st.expander(f"📖 {_t('编码手册总则（标注执行细则 · IAA 保障）', 'Codebook principles')}",
-                     expanded=False):
+                     expanded=False, on_change="rerun"):
         for p in hcd_db.HCD_CODEBOOK_PRINCIPLES:
             st.markdown(f"- {p}")
 
@@ -847,8 +877,20 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
     _render_annotation_checklist(retained, coded_ids, coder_names,
                                  coder_id, coding_as_other, roles)
 
-    # batch89：标注表分表导出（全部/已标注/未标注三页，按所选标注人）
-    _render_annotation_export(retained, coded_ids, coder_names, coder_id)
+    # batch96：词目查询——直接定位指定词（已标/未标均可查，用于回改指定词）
+    query = st.text_input(
+        _t("🔍 词目查询（词目或义位标签，如 wander / 缓行）",
+           "Search verb or sense label (e.g. wander)"),
+        key="hcd_ann_query",
+        placeholder=_t("留空显示全部已标/未标", "Leave blank for all"),
+    )
+    query_active = bool((query or "").strip())
+    if query_active:
+        st.caption(_t(
+            "查询模式：已忽略「范围」筛选（已标义位也能直接定位）；"
+            "清空查询即恢复范围筛选。",
+            "Search mode: scope filter ignored so coded senses can be located; "
+            "clear the query to restore it."))
 
     f1, f2 = st.columns(2)
     with f1:
@@ -863,7 +905,10 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
         scope = st.radio(_t("范围", "Scope"), scope_opts, index=2,
                          horizontal=True, key="hcd_ann_scope")
 
-    if scope == scope_opts[1]:
+    # 查询模式忽略已标/未标范围：否则默认「仅看本人未标」会让已标词搜不到
+    if query_active:
+        in_scope = lambda sid: True  # noqa: E731
+    elif scope == scope_opts[1]:
         in_scope = lambda sid: sid in coded_ids  # noqa: E731 —— 闭包直读已标集
     elif scope == scope_opts[2]:
         in_scope = lambda sid: sid not in coded_ids  # noqa: E731
@@ -871,11 +916,12 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
         in_scope = lambda sid: True  # noqa: E731
     candidates = [s for s in retained
                   if in_scope(int(s["id"]))
+                  and _sense_matches_query(s, query)
                   and (sel_levin in (_t("全部", "All"),)
                        or s["levin_class"] == sel_levin)]
     if not candidates:
-        st.success(_t("当前筛选下没有义位（调整「范围」或「Levin 类别」）。",
-                      "Nothing under current filters."))
+        st.success(_t("当前筛选下没有义位（调整「范围」/「Levin 类别」或清空查询）。",
+                      "Nothing under current filters (adjust scope/class or clear search)."))
         return
 
     # batch86：选项改标签字符串——保存后自动前进需要以字符串写
@@ -940,27 +986,34 @@ def _render_annotation_checklist(
         retained: List[Dict[str, Any]], coded_ids: set,
         coder_names: Dict[int, str], coder_id: int,
         coding_as_other: bool, roles: set) -> None:
-    """📋 已标注/未标注清单（batch71-cont；batch84 交互化）。
+    """📋 已标注/未标注清单（batch71-cont；batch84 交互化；batch91 修复）。
 
     状态按所选标注人计（✅ 已标注 / ⬜ 未标注）＋AI 初始标注有无；筛选
-    radio 每档带数量；底部只显示当前查看条数。batch84：标注状态列可手动
-    切换——已标注行取消勾选＝清除该标注人对此义位的当前编码（版本快照
-    保留，可回看/重录），义位即回到「仅看本人未标」工作队列；⬜→✅ 不
-    开放（状态由编码数据派生，须走表单编码产生）。权限：本人 annotator+、
-    代录 editor+；只读角色保持静态表。
+    radio 每档带数量（batch91：计数走 format_func 展示层，选项本体恒定，
+    选中视图不再随计数变化被重置）；编辑器 key 绑视图档位防行集漂移；
+    底部只显示当前查看条数 + 当前视图导出 xlsx（纯函数锚）。batch84：
+    标注状态列可手动切换——已标注行取消勾选＝清除该标注人对此义位的
+    当前编码（版本快照保留，可回看/重录），义位即回到「仅看本人未标」
+    工作队列；⬜→✅ 不开放（状态由编码数据派生，须走表单编码产生）。
+    权限：本人 annotator+、代录 editor+；只读角色保持静态表。
     """
     with st.expander(_t("📋 已标注 / 未标注清单", "📋 Annotated / unannotated list"),
-                      expanded=False):
+                      expanded=False, on_change="rerun"):
         n_all = len(retained)
         n_done = sum(1 for s in retained if int(s["id"]) in coded_ids)
         view_opts = [_t("全部", "All"), _t("仅已标注", "Annotated only"),
                      _t("仅未标注", "Unannotated only")]
-        view_labels = [f"{o}（{c}）"
-                       for o, c in zip(view_opts, (n_all, n_done,
-                                                   n_all - n_done))]
-        view_label = st.radio(_t("查看", "View"), view_labels,
-                              horizontal=True, key="hcd_chk_view")
-        view_sel = view_labels.index(view_label)
+        # batch91 bug 修复：计数经 format_func 注入展示层，选项本体恒定——
+        # 此前计数嵌在选项字符串里，编码保存/清除/换标注人都会使计数变化 →
+        # 会话选中值不在新选项里，Streamlit 1.57 静默重置回「全部」（仅未
+        # 标注工作视图每次保存后都跳走）。format_func 只改展示不改状态，
+        # 选中值跨计数变化保持。
+        counts = (n_all, n_done, n_all - n_done)
+        view_label = st.radio(
+            _t("查看", "View"), view_opts,
+            format_func=lambda o: f"{o}（{counts[view_opts.index(o)]}）",
+            horizontal=True, key="hcd_chk_view")
+        view_sel = view_opts.index(view_label)
         ai_ids = _ai_coded_ids()  # 循环外取一次（P1-5：避免 ~290 次/轮全量查询）
         rows = []
         for s in retained:
@@ -977,11 +1030,18 @@ def _render_annotation_checklist(
             rows = [r for r in rows if r["已标注"]]
         elif view_sel == 2:
             rows = [r for r in rows if not r["已标注"]]
-        df = pd.DataFrame(rows)[["id", "义位", "Levin", "已标注",
-                                 "AI 初始标注"]]
+        # batch91 修复：显式列构型——空视图（如新标注人「仅已标注（0）」、
+        # 全部标完的「仅未标注」）此前 pd.DataFrame([]) 无列，列选择直接
+        # KeyError → 页面弹异常框（用户实测「仅未标注界面一堆代码bug提示」）
+        df = pd.DataFrame(
+            rows,
+            columns=["id", "义位", "Levin", "已标注", "AI 初始标注"])
         can_toggle = ((not coding_as_other and bool(_CODER_PLUS & roles))
                       or (coding_as_other and bool(_EDITOR_PLUS & roles)))
         if can_toggle:
+            # batch91 bug 修复：key 绑视图档位——切视图即换编辑器，旧编辑态
+            # 随旧 key 丢弃（data_editor 编辑按行位置记忆，换行集会错位套到
+            # 别的义位——batch90 甄别工作台同款「行集漂移」修复，清单补齐）
             edited = st.data_editor(
                 df,
                 disabled=("id", "义位", "Levin", "AI 初始标注"),
@@ -998,7 +1058,7 @@ def _render_annotation_checklist(
                             "after confirmation.")),
                 },
                 width='stretch', hide_index=True,
-                key=f"hcd_chk_editor_{coder_id}")
+                key=f"hcd_chk_editor_{coder_id}_{view_sel}")
             done_before = {int(r["id"]): bool(r["已标注"]) for r in rows}
             to_clear = [int(er["id"]) for _, er in edited.iterrows()
                         if done_before.get(int(er["id"]))
@@ -1033,6 +1093,18 @@ def _render_annotation_checklist(
                          width='stretch', hide_index=True)
         # batch84：底部只显示当前查看的总条数（不再带全局已标/未标分解）
         st.caption(_t("共 {n} 条。", "{n} row(s).").format(n=len(df)))
+        # batch91：清单当前视图导出（工作队列清单——ID/义位/Levin/标注状态/
+        # AI 初始标注；batch92 应用户要求退役「标注表分表导出」，本导出为
+        # ② 唯一导出入口）
+        st.download_button(
+            _t("导出当前清单（xlsx）", "Export current list (xlsx)")
+            + f"（{view_opts[view_sel]} {len(rows)} 条）",
+            data=_checklist_export_xlsx(rows, view_opts[view_sel]),
+            file_name=(f"标注清单_{view_opts[view_sel]}_"
+                       f"{date.today().isoformat()}.xlsx"),
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml"
+                 ".sheet",
+            key=f"hcd_btn_export_chklist_{coder_id}_{view_sel}")
 
 
 def _ai_coded_ids() -> set:
@@ -1041,41 +1113,6 @@ def _ai_coded_ids() -> set:
         return set(hcd_db.get_coded_sense_ids(hcd_db.AI_CODER_ID))
     except Exception:
         return set()
-
-
-def _render_annotation_export(retained: List[Dict[str, Any]], coded_ids: set,
-                              coder_names: Dict[int, str], coder_id: int) -> None:
-    """📤 标注表分表导出（batch89）：单 xlsx 三页组——全部 / 已标注 / 未标注。
-
-    口径与清单一致：已标注 = 所选标注人任一特征落码（部分编码算已标）；
-    行构型与最终特征矩阵同列序（18 编码列 + 备注），未编码特征留空。
-    编码数据全量现查（get_matrix_rows 内含特征+备注两查询，~290 行量级
-    无需缓存）；无编码时「全部/未标注」仍可导出（未标注页=全量清单）。
-    """
-    n_done = sum(1 for s in retained if int(s["id"]) in coded_ids)
-    with st.expander(f"📤 {_t('标注表分表导出（xlsx）', 'Annotation export by sheet')}",
-                     expanded=False):
-        st.caption(_t(
-            "单文件三页组：全部 / 已标注（该标注人任一特征落码，含部分编码）/"
-            " 未标注（从未落码）。列序与最终特征矩阵一致，未编码特征留空；"
-            "数据按当前「标注人」选择器输出。",
-            "One xlsx with sheets: all / annotated / unannotated for the "
-            "selected annotator; column order matches the final matrix.",
-        ))
-        matrix_rows = hcd_db.get_matrix_rows(coder_id)
-        if not matrix_rows:
-            st.info(_t("保留义位清单为空，无可导出数据。", "Empty pool."))
-            return
-        data = _ann_export_xlsx(matrix_rows, coder_names.get(coder_id, coder_id))
-        st.download_button(
-            _t("下载标注表分表导出（xlsx）", "Download annotation export (xlsx)")
-            + f"（全部 {len(matrix_rows)} / 已标注 {n_done} / "
-              f"未标注 {len(matrix_rows) - n_done}）",
-            data=data,
-            file_name=f"语义特征标注表_{date.today().isoformat()}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml"
-                 ".sheet",
-            key=f"hcd_btn_export_ann_{coder_id}")
 
 
 def _render_batch_banner(me: Dict[str, Any]) -> None:
@@ -1115,7 +1152,7 @@ def _render_sense_card(sense: Dict[str, Any]) -> None:
 def _render_ai_prefill(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
     """🤖 AI 预填草稿（batch71：先 AI 标注、人工审核——减少工作量）。
 
-    调用平台已配置的 LLM 供应商按编码手册生成 18 项建议编码，写入会话
+    调用平台已配置的 LLM 供应商按编码手册生成 19 项建议编码，写入会话
     草稿（表单预选）；人工逐项审核/修改后保存，定稿署名标注人。AI 不可
     用/失败 fail-open 提示，不阻塞手填主流程。
     """
@@ -1139,15 +1176,52 @@ def _render_ai_prefill(sense: Dict[str, Any], me: Dict[str, Any]) -> None:
     st.session_state[f"hcd_ai_draft_{sid}"] = suggestion
     filled = len(suggestion)
     ui_kit.flash(_t(
-        "AI 草稿已生成（{filled}/18 项合法建议）——已载入下方表单，"
-        "请逐项审核后保存。", "AI draft loaded ({filled}/18).").format(
+        "AI 草稿已生成（{filled}/19 项合法建议）——已载入下方表单，"
+        "请逐项审核后保存。", "AI draft loaded ({filled}/19).").format(
             filled=filled))
     st.rerun()
 
 
+def _custom_flat_entries(
+        ext: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
+    """自定义项扁平清单（batch91：渲染与删除共用同一构序——单一事实源）。
+
+    序：哑变量子项先（subs 组序原样）、radio 档位后；元素 =
+    (kind: "subs"/"options", 组/特征码, entry dict)。
+    """
+    return ([("subs", g, s) for g, ss in ext.get("subs", {}).items()
+             for s in ss]
+            + [("options", c, o) for c, oo in ext.get("options", {}).items()
+               for o in oo])
+
+
+def _delete_custom_option(index: int) -> None:
+    """删除第 index 个自定义标注项（batch91 修复：🗑 按钮此前无接线纯摆设）。
+
+    回调期不渲染组件（RV12-1）：按 _custom_flat_entries 与渲染期同一构序
+    从库现查定位目标，按对象身份排除后覆盖写（同码同值重复项不误删相邻
+    条）；成败经 flash 一次性提示，下一轮弹出。
+    """
+    ext = hcd_db.custom_feature_ext()
+    entries = _custom_flat_entries(ext)
+    if not (0 <= index < len(entries)):
+        return
+    kind, key, entry = entries[index]
+    payload = {"subs": {k: list(v) for k, v in ext.get("subs", {}).items()},
+               "options": {k: list(v) for k, v in ext.get("options", {}).items()}}
+    payload[kind][key] = [x for x in payload[kind][key] if x is not entry]
+    actor = _current_user()
+    if hcd_db.save_custom_options(payload, int(actor["id"]) if actor else None):
+        ui_kit.flash(_t("自定义标注项已删除——表单即时生效。",
+                        "Custom option removed."))
+    else:
+        ui_kit.flash(_t("自定义项删除失败（数据库异常）——请重试。",
+                        "Delete failed (DB error)."), level="error")
+
+
 def _render_custom_option_editor(sid: int, coder_id: int,
                                  features_view: List[Dict[str, Any]]) -> None:
-    """➕ 自定义特征补录（batch89：编码手册 18 项选项不全时添加标注）。
+    """➕ 自定义特征补录（batch89：编码手册 19 项选项不全时添加标注）。
 
     两种补录（写 hcd_feature_options 单行 payload，全平台共享、即时生效）：
       * 哑变量组（M1/M3）加子项——如 M1e 主体=机器人，恒 0/1，保存走
@@ -1162,13 +1236,13 @@ def _render_custom_option_editor(sid: int, coder_id: int,
     if _gate(_CODER_PLUS, "自定义特征补录") is None:
         return
     with st.expander("➕ " + _t("选项不全？添加自定义标注项",
-                                "Add a custom coding option"), expanded=False):
+                                "Add a custom coding option"), expanded=False, on_change="rerun"):
         st.caption(_t(
             "两种补录（全平台共享、即时生效于标注表单与导出）：哑变量组"
             "（M1/M3）加子项（恒 0/1），或单选特征加新档位（整数档）。自定义"
-            "项不进内置聚类矩阵（15 列口径不变）；删除请编辑下方已加清单。",
+            "项不进内置聚类矩阵（16 列口径不变）；删除请编辑下方已加清单。",
             "Add a sub-item to a dummy group (M1/M3) or a new level to a "
-            "radio feature. Custom options stay out of the built-in 15-col "
+            "radio feature. Custom options stay out of the built-in 16-col "
             "clustering matrix.",
         ))
         ext = hcd_db.custom_feature_ext()
@@ -1251,20 +1325,25 @@ def _render_custom_option_editor(sid: int, coder_id: int,
                     "Custom option saved — the form picks it up now."))
                 st.rerun()
 
-        # ── 已加清单 + 删除 ──
+        # ── 已加清单 + 删除（batch91 接线：on_click 回调 _delete_custom_option，
+        # 与渲染行共用 _custom_flat_entries 构序；entry 按对象身份排除）──
+        entries = _custom_flat_entries(ext)
         rows = [{"组": g, "码": s["code"], "标签": s.get("label") or "",
                  "kind": "sub"}
-                for g, subs in cur_subs.items() for s in subs]
+                for kind, g, s in entries if kind == "subs"]
         rows += [{"组": c, "码": f"值 {o.get('value')}",
                   "标签": o.get("desc") or "", "kind": "opt"}
-                 for c, opts in cur_opts.items() for o in opts]
+                 for kind, c, o in entries if kind == "options"]
         if rows:
             with st.expander(_t(f"已加自定义项（{len(rows)}）",
-                                "Custom options"), expanded=False):
+                                "Custom options"), expanded=False, on_change="rerun"):
                 for i, r in enumerate(rows):
                     ca, cb = st.columns([3, 1])
+                    ca.markdown(f"{r['组']}｜{r['码']}｜{r['标签']}")
                     cb.button("🗑", key=f"hcd_cx_del_{i}",
-                              help=_t("删除该自定义项", "Remove"))
+                              on_click=_delete_custom_option, args=(i,),
+                              help=_t("删除该自定义项（即时生效）",
+                                      "Remove this custom option"))
                 st.dataframe(
                     pd.DataFrame([{k: r[k] for k in ("组", "码", "标签")}
                                   for r in rows]),
@@ -1474,7 +1553,7 @@ def _render_coding_versions(sense: Dict[str, Any],
         return
     name_by_id = {int(u["id"]): u["username"] for u in list_users()}
     with st.expander(_t(f"版本记录（{len(versions)}）", "Version history"),
-                      expanded=False):
+                      expanded=False, on_change="rerun"):
         for v in versions:
             p = v.get("payload") or {}
             feats = p.get("features", {})
@@ -1499,7 +1578,7 @@ def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
     # d1「程序预编码」同款先例，一键可清除，非研究数据）
     if _ADMIN_ROLES & roles:
         with st.expander("🎬 " + _t("生成/清除演示数据（预编码链路演示）",
-                                    "Demo data"), expanded=False):
+                                    "Demo data"), expanded=False, on_change="rerun"):
             st.caption(_t(
                 "按 Levin 类别确定性生成全部保留义位的演示编码（主/副两套，"
                 "coder_id=-1/-2，**非研究数据**），并自动走完 ③批次+α → "
@@ -1617,7 +1696,7 @@ def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
 def _render_batch_creator(me: Dict[str, Any]) -> None:
     """创建抽样批次表单。"""
     with st.expander(f"➕ {_t('创建抽样批次（Levin 分层随机）', 'Create sampling batch')}",
-                     expanded=False):
+                     expanded=False, on_change="rerun"):
         st.caption(_t(
             "抽样规模建议 50 条（≈17%，每 Levin 亚类至少 2 条；Krippendorff 试点"
             "底线约 30、发表级建议 50+）。seed 固定可复现，抽样清单落库留档。",
@@ -1716,7 +1795,7 @@ def _render_batch_report(batch: Dict[str, Any], me: Dict[str, Any],
         return
     latest = runs[0]
     _render_alpha_report(latest, batch)
-    with st.expander(_t(f"历史运行（{len(runs)}）", "Run history"), expanded=False):
+    with st.expander(_t(f"历史运行（{len(runs)}）", "Run history"), expanded=False, on_change="rerun"):
         st.dataframe(pd.DataFrame([{
             "运行": f"#{r['id']}",
             _t("时间", "time"): r["computed_at"],
@@ -1727,6 +1806,53 @@ def _render_batch_report(batch: Dict[str, Any], me: Dict[str, Any],
         } for r in runs]), width='stretch', hide_index=True)
 
     _render_matrix_export(batch, latest)
+
+
+def _alpha_display_rows(per_feature: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """逐特征 α 展示行：内置 19 码恒定齐全 + 自定义码Append；不可算显示 —。
+
+    历史运行（M4 新增前）per_feature 可能缺码——图表与表格按 HCD_CODES
+    补 None，避免「整列消失/没有分数」的错觉。
+    """
+    codes = list(hcd_db.HCD_CODES)
+    codes += sorted(c for c in per_feature if c not in hcd_db.HCD_CODES)
+    rows = []
+    for code in codes:
+        raw = per_feature.get(code)
+        alpha = None if raw is None else float(raw)
+        rows.append({
+            _t("特征", "Feature"): code,
+            _t("α", "α"): None if alpha is None else round(alpha, 3),
+            _t("判定", "Verdict"): (
+                _t("不可算", "n/a") if alpha is None
+                else _t("达标", "pass") if alpha >= hcd_db.LOW_ALPHA_THRESHOLD
+                else _t("未达标", "below")),
+        })
+    return rows
+
+
+def _conflict_export_rows(conflicts: List[Dict[str, Any]],
+                          batch: Dict[str, Any],
+                          name_map: Dict[int, str]) -> List[Dict[str, Any]]:
+    """冲突表导出行：逐条列出义位/特征/双方取值（展示名由 name_map 解析）。"""
+    primary = int(batch["coder_primary_id"])
+    second = batch.get("coder_second_id")
+    rows = []
+    for c in conflicts:
+        values = {int(k): v for k, v in (c.get("values") or {}).items()}
+        rows.append({
+            "sense_id": c.get("sense_id"),
+            _t("词目", "verb"): c.get("verb"),
+            _t("义位", "sense"): c.get("sense_label"),
+            _t("特征", "feature"): c.get("code"),
+            _t("主标注者", "primary"): name_map.get(primary, primary),
+            _t("主标注者取值", "primary value"): values.get(primary),
+            _t("副标注者", "second"): (
+                name_map.get(int(second), second) if second is not None else "—"),
+            _t("副标注者取值", "second value"): (
+                values.get(int(second)) if second is not None else None),
+        })
+    return rows
 
 
 def _render_alpha_report(run: Dict[str, Any], batch: Dict[str, Any]) -> None:
@@ -1748,21 +1874,29 @@ def _render_alpha_report(run: Dict[str, Any], batch: Dict[str, Any]) -> None:
     ))
 
     per_feature = run.get("per_feature") or {}
-    if per_feature:
-        _per_feature_chart(per_feature)
+    alpha_rows = _alpha_display_rows(per_feature)
+    ordered = {r[_t("特征", "Feature")]: r[_t("α", "α")] for r in alpha_rows}
+    _per_feature_chart(ordered)
+    st.caption(_t("逐特征 α 数值表（负值与不可算项同样明文列出）。",
+                  "Per-feature α table (negative and n/a values shown explicitly)."))
+    st.dataframe(pd.DataFrame(alpha_rows), width='stretch', hide_index=True)
 
     conflicts = run.get("conflicts") or []
     st.markdown(
         f"<h3 style='{HEADER_H3}'>⚔️ {_t('冲突条目清单', 'Conflict List')}"
         f"（{len(conflicts)}）</h3>", unsafe_allow_html=True)
     if conflicts:
-        st.dataframe(pd.DataFrame([{
-            _t("词目", "verb"): c.get("verb"),
-            _t("义位", "sense"): c.get("sense_label"),
-            _t("特征", "feature"): c.get("code"),
-            _t("双方取值", "values"): " vs ".join(
-                f"{k}={v}" for k, v in (c.get("values") or {}).items()),
-        } for c in conflicts]), width='stretch', hide_index=True)
+        export_rows = _conflict_export_rows(conflicts, batch, _user_name_map())
+        st.dataframe(pd.DataFrame(export_rows), width='stretch', hide_index=True)
+        buf = io.BytesIO()
+        pd.DataFrame(export_rows).to_excel(buf, index=False, engine="openpyxl")
+        st.download_button(
+            _t("导出冲突表（xlsx）", "Export conflict table (xlsx)"),
+            data=buf.getvalue(),
+            file_name=f"HCD信度冲突表_批次{batch['id']}_{date.today().isoformat()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key=f"hcd_conflict_export_{batch['id']}_{run.get('id')}",
+        )
     else:
         st.success(_t("无冲突条目（两套编码完全一致或尚无成对数据）。",
                       "No conflicts."))
@@ -1788,7 +1922,10 @@ def _per_feature_chart(per_feature: dict) -> None:
                       line_color="#c05621",
                       annotation_text=f"{hcd_db.LOW_ALPHA_THRESHOLD} "
                                       f"{_t('达标线', 'threshold')}")
-        fig.update_layout(yaxis_range=[-0.1, 1.1],
+        # 负值 α 有效（低于随机一致），此前固定下界 -0.1 会把 C1/P4 等
+        # 负分柱与标签裁掉，看起来像「没有分数」——按数据动态扩下界
+        lower = min(-0.1, min(values, default=0.0) - 0.08)
+        fig.update_layout(yaxis_range=[lower, 1.1],
                           yaxis_title="Krippendorff's α",
                           height=380, margin=dict(l=10, r=10, t=30, b=10))
         st.plotly_chart(fig, width='stretch')
@@ -1878,9 +2015,9 @@ def _render_matrix_export(batch: Dict[str, Any], latest_run: Dict[str, Any]) -> 
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key="hcd_btn_export_matrix")
     st.caption(_t(
-        "矩阵口径：290 保留义位 × 18 编码列（P5+M9+C1 共 15 列进 Gower 矩阵，"
+        "矩阵口径：290 保留义位 × 19 编码列（P5+M10+C1 共 16 列进 Gower 矩阵，"
         "A1-A3 仅核验）；取主标注者编码；批次运行 #{run} 达标（α={ov}）。",
-        "Matrix: retained senses × 18 columns; primary coder's coding.",
+        "Matrix: retained senses × 19 columns; primary coder's coding.",
     ).format(run=latest_run["id"], ov=latest_run.get("overall_alpha")))
 
 
@@ -2017,6 +2154,16 @@ def _render_hcd_graph(graph: Dict[str, Any]) -> None:
         f"（前 {len(graph.get('edges') or [])} 条，明细见运行导出）。"))
 
 
+def _workbook_bytes(sheets: Dict[str, List[Dict[str, Any]]]) -> bytes:
+    """多 sheet xlsx 字节流（每步导出共用；sheet 名截到 Excel 31 字符）。"""
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        for name, rows in sheets.items():
+            pd.DataFrame(rows).to_excel(
+                writer, sheet_name=str(name)[:31], index=False)
+    return buf.getvalue()
+
+
 def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
     """步骤 4：谱系树/典型性/义位图谱/分立复核与锁定（闸门：编码完整率）。"""
     if not hcd_cluster.HAS_SCIPY:
@@ -2033,7 +2180,7 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
     if mode == "incomplete":
         done = matrix["total"] - matrix["incomplete"]
         st.warning(_t(
-            "编码矩阵不完整：{done}/{total} 个保留义位的 15 项聚类特征齐全"
+            "编码矩阵不完整：{done}/{total} 个保留义位的 16 项聚类特征齐全"
             "（缺 {miss}）——回「②」补标后回来。聚类按标注者 {coder} 的编码计算。",
             "Coding matrix incomplete: {done}/{total} complete ({miss} missing).",
         ).format(done=done, total=matrix["total"],
@@ -2053,7 +2200,7 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
 
     names = _user_name_map()
     st.caption(_t(
-        "聚类按 {coder} 的编码矩阵计算（Gower 相异度 · 15 项聚类特征，"
+        "聚类按 {coder} 的编码矩阵计算（Gower 相异度 · 16 项聚类特征，"
         "A1-A3 仅核验不进矩阵）。", "Matrix from coder {coder}.",
     ).format(coder=names.get(int(coder_id), str(coder_id))))
 
@@ -2108,23 +2255,210 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
             st.warning(_t("典型性数据不足。"))
         else:
             st.caption(_t(
-                "medoid=簇内到其他成员平均 Gower 距离最小者；tier 三分位："
-                "最近 1/3 原型 / 中 1/3 次典型 / 最远 1/3 边缘"
-                "（需求 §5：按距离三分位自动划分原型/次典型/边缘成员）。"))
-            for cl in ranking:
-                med = cl["medoid"]
-                with st.expander(
-                        f"**{cl['cluster_name']}**（{cl['size']} 义位 · medoid "
-                        f"{med['verb']} {med['gower_to_medoid']:.3f}）",
-                        expanded=False):
-                    _render_tier_bars(cl)
-                    st.dataframe(pd.DataFrame([{
-                        "义位": f"{m['verb']}-S{m['sense_no']} {m['sense_label']}",
-                        "层级": {"prototype": "原型", "typical": "次典型",
-                                 "periphery": "边缘"}.get(m["tier"], m["tier"]),
-                        "到 medoid 距离": round(m["gower_to_medoid"], 4),
-                    } for m in cl["members"]]),
-                        width='stretch', hide_index=True)
+                "medoid=簇内到其他成员平均 Gower 距离最小者；tier 按到 medoid "
+                "距离排名三分位（原型 ceil(n/3) / 次典型余量 / 边缘 ceil(n/3)，"
+                "平局按 sense_id 稳定切分）。下列七步数据均可单独导出。"))
+            st.dataframe(pd.DataFrame([{
+                "簇": c["cluster_no"], "规模": c["size"],
+                "medoid": (f"{c['medoid']['verb']}-S{c['medoid']['sense_no']}"
+                           if c["medoid"] else "—"),
+                "原型/次典型/边缘": "/".join(
+                    str(sum(1 for m in c["members"]
+                            if m["tier"] == t))
+                    for t in ("prototype", "typical", "periphery")),
+            } for c in ranking]), width='stretch', hide_index=True)
+
+            sel_no = st.selectbox(
+                _t("选择簇（七步工作流）", "Select cluster (7-step workflow)"),
+                [c["cluster_no"] for c in ranking],
+                format_func=lambda no: next(
+                    c["cluster_name"] for c in ranking
+                    if c["cluster_no"] == no),
+                key="hcd_typicality_cluster")
+            cl = next(c for c in ranking if c["cluster_no"] == sel_no)
+            med = cl["medoid"] or {}
+            vector_by_sense = {int(m["sense_id"]): m["features"]
+                               for m in matrix["members"]}
+            notes = {int(m["sense_id"]): m.get("coding_note")
+                     for m in matrix["members"]}
+            sense_by_id = {}
+            for m in cl["members"]:
+                srow = hcd_db.get_sense(int(m["sense_id"]))
+                if srow:
+                    sense_by_id[int(m["sense_id"])] = srow
+            ctx = hcd_typicality.member_context(
+                cl, vector_by_sense, sense_by_id, notes)
+            feature_meta = hcd_template.hcd_feature_meta()
+            cluster_meta = {
+                "cluster_id": cl.get("cluster_id"),
+                "cluster_no": cl["cluster_no"],
+                "cluster_name": cl["cluster_name"],
+                "size": cl["size"],
+                "members": [{"sense_id": m["sense_id"], "lemma": m["verb"],
+                             "sense_no": m["sense_no"],
+                             "sense_label": m["sense_label"]}
+                            for m in cl["members"]],
+            }
+            schema = _build_cluster_schema_cached(
+                f"typ_{sel_no}_{_matrix_fingerprint(matrix)}",
+                cluster_meta,
+                [vector_by_sense[int(m["sense_id"])] for m in cl["members"]
+                 if int(m["sense_id"]) in vector_by_sense],
+                feature_meta)
+            alpha_status = (_t("达标 α≥0.7", "passed α≥0.7") if passed
+                            else _t("未达标/未运行", "below / not run"))
+            method_rows = hcd_typicality.methodology_rows(
+                cl, names.get(int(coder_id), str(coder_id)),
+                _matrix_fingerprint(matrix), alpha_status)
+            m1, m2, m3 = st.columns(3)
+            m1.metric(_t("簇规模", "Cluster size"), cl["size"])
+            m2.metric(_t("medoid", "medoid"),
+                      f"{med.get('verb')}-S{med.get('sense_no')}")
+            m3.metric(_t("共享核心/可变槽位", "Core / slots"),
+                      f"{len(schema.get('core_features') or [])}/"
+                      f"{len(schema.get('variable_slots') or [])}")
+            _render_tier_bars(cl)
+
+            # ① 基础材料：三分位矩阵（16 聚类特征 + A 组分列）
+            with st.expander(_t("① 基础材料：medoid 与三分位特征矩阵",
+                                "① Base material: medoid & tertile matrix"),
+                             expanded=True, on_change="rerun"):
+                base_rows = hcd_typicality.base_material_rows(ctx, feature_meta)
+                st.dataframe(pd.DataFrame(base_rows), width='stretch',
+                             hide_index=True)
+                st.download_button(
+                    _t("导出① 基础材料（xlsx）", "Export step 1 (xlsx)"),
+                    data=_workbook_bytes({
+                        "00_方法与参数": method_rows,
+                        "01_簇成员清单": [{k: r[k] for k in
+                                       ("排名", "层级", "到 medoid 距离",
+                                        "是否 medoid", "sense_id", "词目",
+                                        "义项号", "义位标签")} for r in base_rows],
+                        "02_聚类特征矩阵16": base_rows,
+                        "03_A组句法核验": [{k: r[k] for k in
+                                        ("sense_id", "词目", "义项号",
+                                         "A1", "A2", "A3", "双证据备注")}
+                                       for r in base_rows],
+                    }),
+                    file_name=f"HCD步骤1_簇{sel_no}_基础材料.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"hcd_step1_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+                st.caption(_t(
+                    "02 表仅 16 项进聚类特征（P5+M10+C1）；A1-A3 单列在 03 表，"
+                    "不参与聚类与母图式归纳。", "16 clustering codes; A1-A3 separate."))
+
+            # ②③ 母图式 / 参数槽：统计底表 + 核心 + 分布
+            with st.expander(_t("②③ 共享母图式与可变参数槽",
+                                "②③ Shared schema & variable slots"),
+                             expanded=False, on_change="rerun"):
+                stats_rows = hcd_typicality.feature_stats_rows(ctx, feature_meta)
+                se = hcd_typicality.schema_export_rows(schema, feature_meta)
+                st.caption(_t(
+                    "确定性规则：均值=0 且方差=0 → 不取；哑变量/二元均值≥"
+                    f"{hcd_typicality.CORE_THRESHOLD} → 共享核心，否则可变槽位；"
+                    "序数/名义方差=0 → 共享取值，方差>0 → 可变槽位。",
+                    "Deterministic schema rules."))
+                st.dataframe(pd.DataFrame(stats_rows), width='stretch',
+                             hide_index=True)
+                st.caption(_t("共享核心要素", "Core features"))
+                st.dataframe(pd.DataFrame(se["core"]), width='stretch',
+                             hide_index=True)
+                st.caption(_t("可变槽位取值分布", "Variable slot distributions"))
+                st.dataframe(pd.DataFrame(se["slots"]), width='stretch',
+                             hide_index=True)
+                for step_no, sname in ((2, "母图式"), (3, "参数槽")):
+                    st.download_button(
+                        _t(f"导出{step_no} {sname}（xlsx）",
+                           f"Export step {step_no} (xlsx)"),
+                        data=_workbook_bytes({
+                            "00_方法与参数": method_rows,
+                            "01_逐特征统计与决策": stats_rows,
+                            "02_共享核心": se["core"],
+                            "03_槽位分布": se["slots"],
+                            "04_逐成员槽位取值": hcd_typicality.slot_member_rows(
+                                ctx, schema, feature_meta),
+                        }),
+                        file_name=f"HCD步骤{step_no}_簇{sel_no}_{sname}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key=f"hcd_step{step_no}_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+
+            # ④ 两层释义模板
+            with st.expander(_t("④ 两层释义模板：范畴说明 + 可实例化释义句",
+                                "④ Two-layer template"), expanded=False,
+                             on_change="rerun"):
+                tpl_rows = hcd_typicality.template_instance_rows(
+                    ctx, schema, feature_meta)
+                st.caption(_t(
+                    "引擎只给确定性参考草稿，定稿须人工裁定（版本留痕在「⑤ 图式"
+                    "与释义模板」保存）。此处导出全体成员的槽位实例化结果。",
+                    "Deterministic drafts; editors finalize in tab ⑤."))
+                st.dataframe(pd.DataFrame([{
+                    "词目": r["词目"], "层级": r["层级"],
+                    "槽位取值": r["槽位取值"],
+                    "释义句（草稿）": r["可实例化释义句（引擎草稿）"],
+                    "OALD10": r["OALD10 释义"],
+                    "Jaccard": r["Jaccard 词集相似度"],
+                } for r in tpl_rows]), width='stretch', hide_index=True)
+                st.download_button(
+                    _t("导出④ 两层模板（xlsx）", "Export step 4 (xlsx)"),
+                    data=_workbook_bytes({
+                        "00_方法与参数": method_rows,
+                        "01_范畴总说明": tpl_rows,
+                        "02_可实例化释义句": tpl_rows,
+                    }),
+                    file_name=f"HCD步骤4_簇{sel_no}_两层模板.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"hcd_step4_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+
+            # ⑤ A1-A3 句法核验
+            with st.expander(_t("⑤ A1-A3 句法核验（后置，不进聚类）",
+                                "⑤ A1-A3 syntax check"), expanded=False,
+                             on_change="rerun"):
+                syn_rows = hcd_typicality.syntax_rows(ctx, feature_meta)
+                st.dataframe(pd.DataFrame(syn_rows), width='stretch',
+                             hide_index=True)
+                st.download_button(
+                    _t("导出⑤ 句法核验（xlsx）", "Export step 5 (xlsx)"),
+                    data=_workbook_bytes({
+                        "00_方法与参数": method_rows,
+                        "01_A1-A3逐成员": syn_rows,
+                    }),
+                    file_name=f"HCD步骤5_簇{sel_no}_句法核验.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"hcd_step5_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+
+            # ⑥ 原型梯度
+            with st.expander(_t("⑥ 原型梯度标注", "⑥ Prototype gradient"),
+                             expanded=False, on_change="rerun"):
+                grad_rows = hcd_typicality.gradient_rows(ctx)
+                st.dataframe(pd.DataFrame(grad_rows), width='stretch',
+                             hide_index=True)
+                st.download_button(
+                    _t("导出⑥ 原型梯度（xlsx）", "Export step 6 (xlsx)"),
+                    data=_workbook_bytes({
+                        "00_方法与参数": method_rows,
+                        "01_原型梯度": grad_rows,
+                    }),
+                    file_name=f"HCD步骤6_簇{sel_no}_原型梯度.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"hcd_step6_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+
+            # ⑦ OALD 对比
+            with st.expander(_t("⑦ 范畴化释义 vs OALD 逐条对比",
+                                "⑦ Comparison with OALD"), expanded=False,
+                             on_change="rerun"):
+                cmp_rows = hcd_typicality.oald_comparison_rows(tpl_rows)
+                st.dataframe(pd.DataFrame(cmp_rows), width='stretch',
+                             hide_index=True)
+                st.download_button(
+                    _t("导出⑦ OALD 对比（xlsx）", "Export step 7 (xlsx)"),
+                    data=_workbook_bytes({
+                        "00_方法与参数": method_rows,
+                        "01_逐条对比": cmp_rows,
+                    }),
+                    file_name=f"HCD步骤7_簇{sel_no}_OALD对比.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"hcd_step7_export_{sel_no}_{_matrix_fingerprint(matrix)}")
 
     with sub[2]:
         recut3 = hcd_cluster.recut_clusters(
@@ -2343,7 +2677,7 @@ def _render_tab_auxiliary() -> None:
     evidence = get_corpus_schema_evidence(sel_verb, top_n=3)
     if evidence:
         with st.expander(_t("图式证据搭配（每图式前 3 条）", "Collocation evidence"),
-                         expanded=False):
+                         expanded=False, on_change="rerun"):
             st.dataframe(pd.DataFrame([{
                 "图式": r["schema_name"], "排名": r["rank_no"],
                 "搭配词": r["word"], "logDice": round(r["logdice"] or 0, 2),
@@ -2504,7 +2838,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     # 基线对照（需求步骤 5：修订版本留痕，和基线输出对照）
     if rev:
         with st.expander(_t("⚖️ 基线对照：引擎草稿 vs 人工定稿",
-                            "⚖️ Baseline vs revised"), expanded=False):
+                            "⚖️ Baseline vs revised"), expanded=False, on_change="rerun"):
             base_col, final_col = st.columns(2)
             with base_col:
                 st.markdown(f"**{_t('基线（引擎草稿）', 'Baseline (engine draft)')}**")
@@ -2514,7 +2848,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                 st.markdown((rev or {}).get("revision_text") or "")
 
     with st.expander(_t("四维模板结构", "Four-dimension structure"),
-                     expanded=False):
+                     expanded=False, on_change="rerun"):
         st.markdown(f"**{_t('图式维度', 'Schema')}**："
                     f"{(tpl['图式维度'] or {}).get('name') or '—'}")
         st.dataframe(pd.DataFrame(tpl["语义参数维度"]),
@@ -2528,7 +2862,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     # 允许集——页面放行会让其保存必抛 PermissionError 崩页，P1-6）
     if bool(_REVISE_ROLES & roles):
         with st.expander(_t("✒️ 人工修订（版本留痕）", "✒️ Revise (versioned)"),
-                         expanded=False):
+                         expanded=False, on_change="rerun"):
             new_text = st.text_area(_t("模板文字", "Template text"),
                                     value=current_text, height=120,
                                     key=f"hcd_tpl_text_{sel_sid}")
@@ -2556,7 +2890,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     history = hcd_template.list_hcd_revisions(sel_sid)
     if history:
         with st.expander(_t(f"修订历史（{len(history)}）", "Revision history"),
-                          expanded=False):
+                          expanded=False, on_change="rerun"):
             st.dataframe(pd.DataFrame([{
                 "版本": f"v{r['version']}", "时间": r.get("created_at"),
                 "修订人": r.get("edited_by_name") or r.get("edited_by"),
@@ -2802,7 +3136,7 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
             manifest.append(f"- {fname}（{item['title']}，"
                             f"{item.get('rows') and len(item['rows']) or '矩阵'} 行）")
         manifest.append("")
-        manifest.append("口径：15 项聚类特征进 Gower 矩阵，A1-A3 构式论元仅核验；"
+        manifest.append("口径：16 项聚类特征进 Gower 矩阵，A1-A3 构式论元仅核验；"
                         "信度达标线 α≥0.7；抽样清单含 seed 可复现。")
         zf.writestr("MANIFEST.txt", "\n".join(manifest))
     with st.container(border=True):
@@ -2816,7 +3150,7 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
 
     for fname, item in bundle.items():
         if "bytes" in item:
-            with st.expander(item["title"], expanded=False):
+            with st.expander(item["title"], expanded=False, on_change="rerun"):
                 st.download_button(_t("下载", "Download"), data=item["bytes"],
                                    file_name=fname,
                                    mime="application/vnd.openxmlformats-"
@@ -2828,7 +3162,7 @@ def _render_tab_replication(me: Dict[str, Any], roles: set) -> None:
 
 def _xlsx_download(title: str, filename: str, rows: List[Dict[str, Any]]) -> None:
     """复现材料单件下载（to_excel/openpyxl 先例；逐件 expander 收纳）。"""
-    with st.expander(title, expanded=False):
+    with st.expander(title, expanded=False, on_change="rerun"):
         buf = io.BytesIO()
         pd.DataFrame(rows).to_excel(buf, index=False, engine="openpyxl")
         st.download_button(_t("下载", "Download") + f"（{len(rows)} 行）",

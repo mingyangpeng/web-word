@@ -203,8 +203,9 @@ def derive_cluster_schema_from_members(
 ) -> Dict[str, Any]:
     """【母图式提炼·纯函数】一个簇的成员特征矩阵 → 母图式草案。
 
-    只提炼语义要素：feature_meta 中 in_clustering=true 的特征（motion 包 =
-    P/M/C 15 列）；A 组核验特征留给句法维度（build_template）。
+    只提炼语义要素：feature_meta 中 in_clustering=true 的特征（HCD 域 =
+    P5+M10+C1 共 16 列；通用 motion 包以 meta 实际列为准）；A 组核验特征
+    留给句法维度（build_template）。
 
     划分规则（确定性，见模块 docstring）：
       binary   均值 >= core_threshold → schema_core；均值 ∈ (0, threshold) → 槽位

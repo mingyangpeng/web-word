@@ -2,7 +2,7 @@
 
 链路：种编码 → 母图式提炼（core/槽位划分）→ build_sense_template 四维结构
 （含 OALD10 对照）→ render_text 确定性草稿 → save_hcd_revision 权限/版本留痕
-→ list/get 历史回读。feature_meta 18 项、A 组不进图式核心为哨兵断言。
+→ list/get 历史回读。feature_meta 19 项、A 组不进图式核心为哨兵断言。
 """
 
 import os
@@ -78,11 +78,11 @@ def template_sandbox(monkeypatch):
 
 
 class TestFeatureMeta:
-    def test_18_codes_and_a_group_excluded(self, template_sandbox):
+    def test_19_codes_and_a_group_excluded(self, template_sandbox):
         meta = hcd_template.hcd_feature_meta()
         assert set(meta) == set(hcd_db.HCD_CODES)
-        assert len(meta) == 18
-        assert sum(1 for f in meta.values() if f["in_clustering"]) == 15
+        assert len(meta) == 19
+        assert sum(1 for f in meta.values() if f["in_clustering"]) == 16
         assert all(not meta[c]["in_clustering"]
                    for c in ("A1", "A2", "A3"))
 
@@ -116,7 +116,7 @@ class TestSchemaAndTemplate:
         # 同码簇：全部特征方差 0 且均值>0 → 进核心；全 0 → 不进
         assert isinstance(schema.get("schema_core"), dict)
         assert schema["schema_source"] in ("derived", "none")
-        # 核心特征不得含 A 组（图式提炼只吃 in_clustering 15 列）
+        # 核心特征不得含 A 组（图式提炼只吃 in_clustering 16 列）
         core_codes = set(schema["schema_core"])
         assert not (core_codes & {"A1", "A2", "A3"})
 

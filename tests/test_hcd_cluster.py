@@ -131,13 +131,13 @@ class TestLoadMatrix:
         assert matrix["total"] == 8
         assert len(matrix["members"]) == 7  # 缺码义位不进矩阵
 
-    def test_value_types_fifteen_codes(self, cluster_sandbox):
+    def test_value_types_sixteen_codes(self, cluster_sandbox):
         hcd_db.ensure_hcd_tables()
         _seed_coding(cluster_sandbox, n=4)
         matrix = hcd_cluster.load_hcd_matrix(7)
         assert matrix["ok"] is True
-        assert len(matrix["value_types"]) == 15
-        assert set(matrix["ranges"]) == {"P4", "P5", "M2", "C1"}
+        assert len(matrix["value_types"]) == 16
+        assert set(matrix["ranges"]) == {"P4", "P5", "M2", "M4", "C1"}
         assert matrix["ranges"]["P4"] == (0.0, 2.0)
 
 

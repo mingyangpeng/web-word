@@ -355,6 +355,14 @@ def _logout() -> None:
     for key in list(st.session_state.keys()):
         if key not in _LOGOUT_KEEP_KEYS:
             st.session_state.pop(key)
+    # batch92：URL 路由镜像一并清（page/hcd_tab）——否则登出后的首轮会话
+    # 恢复会把旧页从 URL 捞回来（全清之后 _page_route_init 旗标已清，URL
+    # 恢复必然触发），登出落地「搜索释义」口径被劫持。
+    try:
+        st.query_params.pop("page", None)
+        st.query_params.pop("hcd_tab", None)
+    except Exception:  # noqa: BLE001
+        pass
     st.session_state[_LOGOUT_FLASH_KEY] = True
     # cookie 清除落在全清之后（旗标不进白名单——见 _PENDING_COOKIE_CLEAR_KEY 注）
     st.session_state[_PENDING_COOKIE_CLEAR_KEY] = True
@@ -2477,7 +2485,13 @@ def render_sidebar():
     from src.page_plugins import disabled_pages as _disabled_pages
     visible_keys = [k for k in visible_keys if k not in _disabled_pages()]
     if st.session_state.get("page") not in visible_keys:
-        st.session_state["page"] = "search"
+        # batch92：URL query param **显式携带同一页**时不兜回 search——刷新/
+        # 书签是用户对当前页的主动请求（未登录由分派处 require_login 登录门
+        # 兜底提示，登录后即落该页）。page 未设（None）或 URL 未指向当前页
+        # 时仍按原口径兜回 search（未登录残留页回退，既有测试锚定口径）。
+        _url_req = st.query_params.get("page")
+        if not (_url_req and _url_req == st.session_state.get("page")):
+            st.session_state["page"] = "search"
     # RV15-3（FX-35）：登录落地分支 2（续接点命中）落的灰注旗标 —— 导航按钮上方
     # 一行 caption「↩︎ 续接上次：{页名}」。仅当续接点命中时显示：旗标由
     # _landing_page_for 在登录那一刻写一次（落地解析不进每轮渲染），本处只读
@@ -4564,11 +4578,28 @@ def main():
     # 侧边栏登录区与 _refresh_session_user 当轮即见恢复出的会话。
     _pop_pending_cookie_effects()
     _restore_session_from_cookie()
+    # batch92 页面路由持久化：页面此前只存 session_state，浏览器刷新＝新
+    # 会话＝page 丢失跳回默认页（用户实测「刷新就跳回搜索释义」）。URL
+    # query param 做镜像——**会话首轮无条件以 URL 为准**（必须压过 cookie
+    # 恢复的落地页写入：刷新时 URL 才是用户所在页；页内导航不受影响——
+    # 导航由回调写 page、下一轮 URL sync 已对齐，_page_route_init 旗标
+    # 保证恢复只发生在会话首轮），每轮再把实际分派页写回 URL。
+    if not st.session_state.get("_page_route_init"):
+        st.session_state["_page_route_init"] = True
+        _qp_page = st.query_params.get("page")
+        if _qp_page and _qp_page in PAGE_KEYS:
+            st.session_state["page"] = _qp_page
     _page = st.session_state.get("page")
     if _page == "category":
         _page = "cluster"
         st.session_state["page"] = "cluster"
     render_sidebar()
+    try:
+        _url_page = _page or st.session_state.get("page")
+        if _url_page and st.query_params.get("page") != _url_page:
+            st.query_params["page"] = _url_page
+    except Exception:  # noqa: BLE001 —— 地址栏同步失败不影响功能
+        pass
     # R1-6 全清配套的一次性登出提示（_logout 落旗标，这里 pop 即消费）：
     # 全清后不再有「残留受保护页」供登录门拦截提示，退出即显式提示会话
     # 已清空须重新登录（与旧版「请先登录」提示同一用户可见语义）。

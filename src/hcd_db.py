@@ -21,7 +21,7 @@ d1 的特征语义不同（P5：路径构型 vs 速度；M3 介质：步行/飞�
 
   hcd_senses           义位池：甄别结果落地（保留/剔除 + 剔除原因 + 原型/边界）
   hcd_feature_codings  编码表：sense × feature × coder 三维（双人各存一行组）
-  hcd_coding_versions  版本留痕：每次保存插一行 18 项取值快照（含双证据备注）
+  hcd_coding_versions  版本留痕：每次保存插一行 19 项取值快照（含双证据备注）
   hcd_iaa_batches      抽样批次：分层随机抽样清单 + 主/副标注者
   hcd_iaa_runs         信度运行：一批次多次运行（修订 → 重检留痕）
   hcd_import_batches   导入台账：文件名/指纹/行数/报告
@@ -54,6 +54,10 @@ HCD_REJECT_REASONS = [
     "原地自含运动",
     "语料复核剔除",
 ]
+
+# 甄别状态三值（batch91）：未处理 = 该义位尚未经过人工处理确认——
+# 不进标注池（list_senses(status="保留") 天然排除），确认后才落保留/剔除。
+HCD_SENSE_STATUSES = ("未处理", "保留", "剔除")
 
 # ============================================
 # 编码手册常量（源自 d2 编码手册 sheet，判定标准/示例/易错点逐字收录）
@@ -126,7 +130,7 @@ HCD_FEATURES: List[Dict[str, Any]] = [
                    "主体=人，介质另判",
     },
     {
-        "code": "M2", "label": "M2 运动情态", "group": "方式 M2",
+        "code": "M2", "label": "M2 行进样态", "group": "方式 M2",
         "kind": "value", "value_type": "ordinal",
         "options": [(2, "2 = 急速费力"), (1, "1 = 匀速常态"), (0, "0 = 轻快松弛")],
         "standard": "2=急速费力（高速/用力/艰难）；1=匀速常态（中性速度）；"
@@ -134,7 +138,7 @@ HCD_FEATURES: List[Dict[str, Any]] = [
         "examples": "2：rush、hurtle、tear、trudge（费力）；1：walk、travel；"
                     "0：amble、saunter、mosey、flit",
         "pitfall": "费力与急速同档（2）：trudge 沉重跋涉=2（费力）非 0；情态看释义中的"
-                   "速度/力度词",
+                   "速度/力度词；词义是否专门凸显快慢另判 M4 运动速度",
     },
     {
         "code": "M3", "label": "M3 运动介质/形态", "group": "介质 M3",
@@ -151,6 +155,17 @@ HCD_FEATURES: List[Dict[str, Any]] = [
                     "c：slide、ski、roll、taxi 滑行；d：swim、wade、paddle 划桨",
         "pitfall": "paddle 划桨行舟=d（水中），paddle 涉水玩水=d；sled/toboggan=c；"
                    "多介质并存（如 climb 步行+攀爬）可多选 a+c",
+    },
+    {
+        "code": "M4", "label": "M4 运动速度", "group": "速度 M4",
+        "kind": "value", "value_type": "ordinal",
+        "options": [(2, "2 = 高速"), (1, "1 = 低速"), (0, "0 = 不凸显")],
+        "standard": "速度凸显属性：刻画词义本身是否专门凸显快慢特征，不关心费不费力。"
+                    "0=不凸显（词义不把快慢当重点，速度只是附带）；"
+                    "1=低速（词义明确强调慢）；2=高速（词义明确强调快）",
+        "examples": "0：walk、jog；1：creep、crawl（车流缓行）；2：dash、race",
+        "pitfall": "只看词义本身是否凸显快慢，不看费力程度：trudge 费力但速度不凸显=0；"
+                   "与 M2 行进样态（力度/样态）分开判",
     },
     {
         "code": "C1", "label": "C1 动因", "group": "动因 C",
@@ -200,7 +215,7 @@ for _f in HCD_FEATURES:
     else:
         HCD_CODES.append(_f["code"])
 
-# 进聚类矩阵的 15 列（P5 + M9 + C1）；A1-A3 仅核验（需求文档口径：三列全部仅核验）
+# 进聚类矩阵的 16 列（P5 + M10 + C1）；A1-A3 仅核验（需求文档口径：三列全部仅核验）
 HCD_CLUSTERING_CODES = [c for c in HCD_CODES if not c.startswith("A")]
 HCD_FEATURE_TYPE: Dict[str, str] = {}
 for _f in HCD_FEATURES:
@@ -216,13 +231,35 @@ HCD_CODEBOOK_PRINCIPLES = [
     "边界义位单独标记：原型/边界标签仅用于事后对照聚类结果，不进入特征向量。",
     "全程留档：标注条目、分歧备注、剔除记录统一存档，供两名标注者 IAA 一致性检验"
     "（Krippendorff's α）。",
-    "聚类矩阵构成：P1-P5（5 列）+ M1a-d + M2 + M3a-d（9 列）+ C1（1 列）= 15 列进入 "
-    "Gower 距离；A1-A3 仅核验。",
+    "聚类矩阵构成：P1-P5（5 列）+ M1a-d + M2 + M3a-d + M4（10 列）+ C1（1 列）= 16 列"
+    "进入 Gower 距离；A1-A3 仅核验。",
     "M1/M3 哑变量多选时，Gower 距离按二元变量处理（1=共有该属性）。",
 ]
 
+def _fill_dummy_zeros(features: Dict[str, Any],
+                      all_groups: bool = False) -> Dict[str, Any]:
+    """哑变量组已有任一子项落码时，未落码子项按 0（未选中）解读。
+
+    batch94（M4 补标期发现）：存量编码存在只写 1 不写 0 的历史导入
+    （同一义位 M1a=1，但 M1b/c/d 无行）。读面若不补全，页面把未选中项
+    显示成「— 未标注」，步骤 4 完整率闸也误判为未完成。此处**只在读取时
+    展开零值**，不写库、不改动任何已存编码/版本快照。
+    """
+    out = dict(features)
+    for feat in HCD_FEATURES:
+        if feat["kind"] != "dummy":
+            continue
+        subs = [code for code, _label in feat["subs"]]
+        # 内置子项与自定义子项（如 M1e）同前缀，一并视为该组已落码；
+        # 矩阵/闸门视角全零组也是合法判定（无介质），故无条件补 0
+        if all_groups or any(code.startswith(feat["code"]) for code in out):
+            for code in subs:
+                out.setdefault(code, 0)
+    return out
+
+
 # ============================================
-# 自定义特征扩展（batch89：编码手册 18 项不够时标注人可补录）
+# 自定义特征扩展（batch89：编码手册 19 项不够时标注人可补录）
 # ============================================
 # 存 hcd_feature_options（单行 JSON）：{"subs": {"M1": [{"code","label",...}]}}
 # ——哑变量组加子项（M1e 主体=机器人）与 radio 加档位（P4=3 斜向）统一落
@@ -266,7 +303,7 @@ HCD_TABLES_SQL = [
         sense_label VARCHAR(128) NOT NULL COMMENT '义位标签',
         definition TEXT NULL COMMENT 'OALD10 释义',
         example TEXT NULL COMMENT 'OALD10 典型例句',
-        status VARCHAR(8) NOT NULL DEFAULT '保留' COMMENT '保留 / 剔除',
+        status VARCHAR(8) NOT NULL DEFAULT '未处理' COMMENT '未处理（尚未人工甄别确认）/ 保留 / 剔除',
         reject_reason VARCHAR(128) NULL COMMENT '剔除原因类型（五类勾选或手写自定义，仅剔除行）',
         membership VARCHAR(16) NULL COMMENT '原型成员 / 边界成员（编码表列）',
         membership_note VARCHAR(255) NULL COMMENT '原型/边界括号内说明',
@@ -283,7 +320,7 @@ HCD_TABLES_SQL = [
     """CREATE TABLE IF NOT EXISTS hcd_feature_codings (
         id INT AUTO_INCREMENT PRIMARY KEY,
         sense_id INT NOT NULL,
-        feature_code VARCHAR(8) NOT NULL COMMENT 'P1..P5/M1a..M3d/C1/A1..A3',
+        feature_code VARCHAR(8) NOT NULL COMMENT 'P1..P5/M1a..M1d/M2/M3a..M3d/M4/C1/A1..A3',
         value TINYINT NOT NULL DEFAULT 0 COMMENT '编码值 0/1/2',
         in_clustering TINYINT(1) NOT NULL DEFAULT 1
             COMMENT '是否进聚类矩阵（P/M/C=1，A 仅核验=0）',
@@ -486,7 +523,8 @@ def upsert_senses(senses: List[Dict[str, Any]],
                   import_batch_id: Optional[int] = None) -> Dict[str, int]:
     """按自然键 (verb, sense_index, sense_label) upsert 义位池。
 
-    判定口径：**新插入行**带文件里的 status / reject_reason；**已存在行只更新
+    判定口径：**新插入行**带文件里的 status / reject_reason（无判定来源
+    默认「未处理」= 尚未人工确认，不进标注池）；**已存在行只更新
     元数据**（levin_class / definition / example / membership / 备注），不覆盖
     status —— 平台内的人工甄别翻转优先于文件初判（重导入安全）。
 
@@ -516,7 +554,7 @@ def upsert_senses(senses: List[Dict[str, Any]],
                          import_batch_id = VALUES(import_batch_id)""",
                     (s["verb"], s.get("levin_class"), s["sense_index"],
                      s["sense_label"], s.get("definition"), s.get("example"),
-                     s.get("status", "保留"), s.get("reject_reason"),
+                     s.get("status", "未处理"), s.get("reject_reason"),
                      s.get("membership"), s.get("membership_note"),
                      s.get("dual_evidence_note"), import_batch_id),
                 )
@@ -551,7 +589,7 @@ def get_pool_stats() -> Dict[str, int]:
       coded_real = 真实账号（id>0）/ coded_ai = AI 初始标注（-3）/
       coded_demo = 演示（-1/-2）；coded = 三者合计（向后兼容键）。
     """
-    stats = {"total": 0, "kept": 0, "rejected": 0, "coded": 0,
+    stats = {"total": 0, "kept": 0, "rejected": 0, "unprocessed": 0, "coded": 0,
              "coded_real": 0, "coded_ai": 0, "coded_demo": 0}
     try:
         with get_db_cursor() as cursor:
@@ -563,6 +601,8 @@ def get_pool_stats() -> Dict[str, int]:
                     stats["kept"] = int(row["n"])
                 elif row["status"] == "剔除":
                     stats["rejected"] = int(row["n"])
+                elif row["status"] == "未处理":
+                    stats["unprocessed"] = int(row["n"])
             cursor.execute(
                 """SELECT
                      SUM(CASE WHEN coder_id > 0 THEN 1 ELSE 0 END) AS real_n,
@@ -709,7 +749,7 @@ AI_CODER_NAMES = {AI_CODER_ID: "AI 初始标注"}
 
 
 def _demo_feature_values(sense_row: Dict[str, Any]) -> Dict[str, int]:
-    """按 Levin 类别确定性生成 18 项演示编码（同类同向量 → 同类聚成一簇）。"""
+    """按 Levin 类别确定性生成 19 项演示编码（同类同向量 → 同类聚成一簇）。"""
     import zlib
 
     base = zlib.crc32(str(sense_row.get("levin_class") or "").encode("utf-8"))
@@ -738,8 +778,8 @@ def seed_demo_codings() -> Dict[str, int]:
         sid = int(r["id"])
         base = _demo_feature_values(r)
         perturbed = dict(base)
-        # 副标注者扰动：P4/P5/M2/C1 各有 1/3 概率偏移一档（演示冲突）
-        for code in ("P4", "P5", "M2", "C1"):
+        # 副标注者扰动：P4/P5/M2/M4/C1 各有 1/3 概率偏移一档（演示冲突）
+        for code in ("P4", "P5", "M2", "M4", "C1"):
             shift = (zlib_salt(r) + ord(code[1])) % 3
             perturbed[code] = (perturbed[code] + (1 if shift == 0 else
                              (-1 if shift == 1 else 0))) % 3
@@ -802,8 +842,12 @@ def list_levin_classes() -> List[str]:
 
 def update_sense_judgment(sense_id: int, status: str,
                           reject_reason: Optional[str]) -> bool:
-    """甄别判定翻转（保留/剔除 + 剔除原因；保留行清空原因）。"""
-    if status not in ("保留", "剔除"):
+    """甄别判定翻转（未处理/保留/剔除 + 剔除原因；非剔除行恒清原因）。
+
+    「未处理」= 撤回人工确认（batch91）：判定错翻或待复核时把义位退回
+    未处理态，退出标注池直至再次确认。
+    """
+    if status not in HCD_SENSE_STATUSES:
         return False
     try:
         with get_db_cursor() as cursor:
@@ -862,11 +906,11 @@ def _validate_payload(payload: Dict[str, Any]) -> Optional[str]:
     """编码 payload 校验（data 层防线，页面另有交互约束）。
 
     payload 形如 {"features": {P1: 1, ...}, "note": "..."}；features 必须恰好
-    覆盖 18 项，取值须落在该特征的编码手册选项域内（如 P1 只收 0/1，
-    P4/P5/M2/C1 收 0/1/2 —— 比笼统 0-2 更严，杜绝语义外取值）。
+    覆盖 19 项，取值须落在该特征的编码手册选项域内（如 P1 只收 0/1，
+    P4/P5/M2/M4/C1 收 0/1/2 —— 比笼统 0-2 更严，杜绝语义外取值）。
     batch89：取值域经 _option_domain 并入自定义扩展（自定义档位/子项放行），
     但**合法码集仍以 HCD_CODES 为准**——HCD_CODES 未含自定义码，全量保存
-    （须 18 项齐全）不收自定义项；自定义项走 partial 通道（页面实际路径）。
+    （须 19 项齐全）不收自定义项；自定义项走 partial 通道（页面实际路径）。
     返回错误说明或 None。
     """
     allowed: Dict[str, tuple] = {}
@@ -902,7 +946,7 @@ def save_coding(sense_id: int, coder_id: int, payload: Dict[str, Any],
                 partial: bool = False) -> bool:
     """保存一条义位的编码（覆盖更新）+ 版本快照留痕。
 
-    partial=False（默认）：payload 须覆盖全部 18 项（完整保存）。
+    partial=False（默认）：payload 须覆盖全部 19 项（完整保存）。
     partial=True：features 可为子集（≥1 项）——已编码特征保留原值，仅
     upsert 提供的项；版本快照落**合并后**的全貌（batch71：勾一个即可保存，
     部分编码不覆盖既有值）。
@@ -1091,7 +1135,7 @@ def effective_hcd_features() -> List[Dict[str, Any]]:
 
     哑变量组：自定义子项追加进 subs（label 缺省取码名）；radio 特征：
     自定义档位追加进 options。**不改动 HCD_FEATURES 本体**（模块常量为
-    内置口径的单一事实源，α/Gower 内置 15/18 列契约不变——自定义项是否
+    内置口径的单一事实源，α/Gower 内置 16/19 列契约不变——自定义项是否
     进矩阵由 in_clustering 落库值决定，与内置 A 列同机制）。
     """
     ext = _load_custom_options()
@@ -1169,9 +1213,11 @@ def get_coding(sense_id: int, coder_id: int) -> Dict[str, Any]:
                     out["note"] = p.get("note")
                 except (TypeError, ValueError):
                     pass
+        out["features"] = _fill_dummy_zeros(out["features"])
         return out
     except Exception as e:
         logger.error(f"get_coding failed: {e}")
+        out["features"] = _fill_dummy_zeros(out["features"])
         return out
 
 
@@ -1443,7 +1489,7 @@ def compute_batch_reliability(batch_id: int,
     """对一批次运行 Krippendorff's α 并落库（复用 reliability.compute_alpha）。
 
     口径与 reliability.run_reliability 一致：逐特征按其 value_type 算 α
-    （P4/P5/M2/C1=ordinal，其余 nominal），overall = 可算特征 α 的均值；
+    （P4/P5/M2/M4/C1=ordinal，其余 nominal），overall = 可算特征 α 的均值；
     核验列 A1-A3 同样参与信度（in_clustering 是 Gower 列范围，不约束 IAA）。
 
     Returns:
@@ -1594,7 +1640,7 @@ def latest_passed_run(batch_id: int) -> Optional[Dict[str, Any]]:
 # ============================================
 
 def get_matrix_rows(coder_id: int) -> List[Dict[str, Any]]:
-    """某标注者的完整编码矩阵行（保留义位 × 18 列宽表 + 元数据）。
+    """某标注者的完整编码矩阵行（保留义位 × 19 列宽表 + 元数据）。
 
     行序与编码表一致（词目 → 义项号）；未编码的特征缺省不出现，由页面导出时
     补 0 前先行提示未标完成。note（双证据备注）取最新版本快照。
@@ -1635,7 +1681,8 @@ def get_matrix_rows(coder_id: int) -> List[Dict[str, Any]]:
                     notes[int(row["sense_id"])] = p.get("note")
         for r in rows:
             sid = int(r["id"])
-            r["features"] = features.get(sid, {})
+            r["features"] = _fill_dummy_zeros(features.get(sid, {}),
+                                              all_groups=True)
             r["coding_note"] = notes.get(sid)
         return rows
     except Exception as e:

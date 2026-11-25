@@ -3,9 +3,9 @@
 与步骤 4 同一纪律：**只复用 template_engine 的纯函数**（母图式提炼/槽位
 实例化/模板文字渲染），不走其 cs_* 取数与范畴包解析；拼装节（assembly）
 与特征元数据（feature_meta）在 hcd 域内自持——feature_meta 直派生
-hcd_db.HCD_FEATURES（单一事实源），拼装节为常量（hcd 特征码与 motion
-全同、段配置语义一致，逐字沿用其结构，不建 configs 包——避免 15 码全同
-触发 resolve_pack 重合度误配，同 hcd_cluster 的决策）。
+hcd_db.HCD_FEATURES（单一事实源），拼装节为常量（hcd 在 motion 15 码上新增
+M4 运动速度，共 16 列，段配置语义一致故逐字沿用其结构；不建 configs 包——
+避免与既有包高度重合触发 resolve_pack 误配，同 hcd_cluster 的决策）。
 
 定位三元组：template_revisions 表按 (category, language, sense_id) 索引，
 hcd 用 ``category="hcd"``、``language="en"``、``sense_id=hcd_senses.id``——
@@ -110,7 +110,7 @@ def build_cluster_schema(cluster_meta: Dict[str, Any],
                          ) -> Dict[str, Any]:
     """【母图式提炼·纯函数转发】簇成员特征矩阵 → 母图式草案。
 
-    只提炼语义要素（in_clustering=true 的 P/M/C 15 列；A 组留给句法维度），
+    只提炼语义要素（in_clustering=true 的 P/M/C 16 列；A 组留给句法维度），
     划分规则确定性（binary 均值≥阈值 → 共享核心；方差>0 → 可变槽位），
     详见 derive_cluster_schema_from_members。
     """

@@ -16,6 +16,12 @@ _pool_export_xlsx 页序与原始数据镜像 / extract_raw_sheets 辅助 sheet 
 batch90 追加：导出页组改「完整义位/保留/剔除/未处理」（全库镜像+三状态
 分表，d2 镜像退役）；工作台表格改单行点选 → 完整信息卡联动（card 编辑
 走库沙箱不点按钮，渲染由全页冒烟覆盖）。
+batch91 追加：甄别状态补「未处理」（尚未人工处理确认）——导出页组改
+五页「完整义位/保留/剔除/未处理/待落码」（未处理=状态直切，待落码=
+原「未处理」页落码队列口径更名）。
+batch91 追加：② 清单当前视图导出纯件锚（_checklist_export_rows /
+_checklist_export_xlsx）；清单 radio 计数改 format_func 展示层、编辑器
+key 绑视图档位（渲染级，冒烟覆盖不落库）。
 """
 
 import io
@@ -27,6 +33,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src import hcd_db, hcd_platform_page  # noqa: E402
+from src.i18n import t as _t  # noqa: E402
 
 
 def _matrix(members_spec):
@@ -165,32 +172,37 @@ class TestTab2RenderSmoke:
             at.session_state["page"] = "hcd"
             at.run()
             assert not at.exception, at.exception
-            # ② 清单筛选 radio 带数量（batch84 ①）与三态范围 radio
-            # （batch84 ②）随脚本执行渲染（AppTest 无 data_editor 元素
-            # 类型——交互列以 clear_coding 沙箱锚 + 浏览器 E2E 兜底）
+            # ② 清单筛选 radio（batch84 ①；batch91 改固定选项 + format_func
+            # 计数——value 不再嵌计数，选中视图不随编码保存/清除被重置）与
+            # 三态范围 radio（batch84 ②）随脚本执行渲染（AppTest 无
+            # data_editor 元素类型——交互列以 clear_coding 沙箱锚 + 浏览器
+            # E2E 兜底；format_func 计数展示不进 AppTest value）
             radio_labels = " | ".join(str(r.value) for r in at.radio)
-            assert "全部（2）" in radio_labels  # 清单筛选带数量（选中档）
             assert "仅看本人未标" in radio_labels  # 三态范围默认档
-            # 未选中档在 radio.options（AppTest value 只含选中项）
-            opts = [str(o) for r in at.radio
-                    for o in (getattr(r, "options", None) or [])]
-            joined = radio_labels + " | " + " | ".join(opts)
-            assert "仅已标注（0）" in joined
-            assert "仅未标注（2）" in joined
+            chk = [r for r in at.radio
+                   if any(str(o).startswith("仅未标注") for o in
+                          (getattr(r, "options", None) or []))]
+            assert len(chk) == 1, "清单筛选 radio 恰一个（选项含 仅未标注…）"
+            # AppTest options = format_func 展示层（计数注入），value = 选项
+            # 本体（batch91 契约：状态不含计数 → 选中视图不随计数变化被重置）
+            assert [str(o) for o in chk[0].options] == [
+                "全部（2）", "仅已标注（0）", "仅未标注（2）"]
+            assert str(chk[0].value) == "全部"
         finally:
             conn.cursor().execute(f"DROP DATABASE IF EXISTS {self.SMOKE_DB}")
             conn.close()
 
 
 # ============================================
-# batch88：① 义位池分表导出（保留/剔除/未处理/原始数据四页组）
+# batch91：① 义位池分表导出（完整义位/保留/剔除/未处理/待落码 五页组）
 # ============================================
 
 class TestPoolExportSheetSplit:
     """分表口径纯函数锚（_pool_export_sheet_rows）。
 
-    口径：保留 / 剔除按状态直切；未处理 = 保留但任何标注者（含 AI/演示）
-    均未落码——与页面「已有人落码」metrics 同口径；剔除义位不进未处理。
+    口径：保留 / 剔除 / 未处理按状态直切（未处理 = 尚未人工处理确认）；
+    待落码 = 保留但任何标注者（含 AI/演示）均未落码——与页面
+    「已有人落码」metrics 同口径；剔除/未处理义位不进待落码。
     """
 
     @staticmethod
@@ -203,20 +215,22 @@ class TestPoolExportSheetSplit:
                 "membership": None, "membership_note": None,
                 "dual_evidence_note": None, "source": "import"}
 
-    def test_three_way_split(self):
+    def test_five_way_split(self):
         rows = [self._row(1, "walk", "保留"), self._row(2, "run", "保留"),
-                self._row(3, "abandon", "剔除")]
+                self._row(3, "abandon", "剔除"), self._row(4, "jump", "未处理")]
         split = hcd_platform_page._pool_export_sheet_rows(rows, {1})
-        # 完整义位 = 全库镜像（含剔除行）；保留/剔除按状态直切
-        assert [r["ID"] for r in split["完整义位"]] == [1, 2, 3]
+        # 完整义位 = 全库镜像（含剔除/未处理行）；保留/剔除/未处理按状态直切
+        assert [r["ID"] for r in split["完整义位"]] == [1, 2, 3, 4]
         assert [r["ID"] for r in split["保留"]] == [1, 2]
-        assert [r["ID"] for r in split["未处理"]] == [2]  # 保留且无人落码
         assert [r["ID"] for r in split["剔除"]] == [3]
+        assert [r["ID"] for r in split["未处理"]] == [4]  # 尚未人工确认
+        assert [r["ID"] for r in split["待落码"]] == [2]  # 保留且无人落码
 
     def test_rejected_never_counts_as_pending(self):
-        # 剔除行即使无人落码也不进未处理（已裁定），但仍在完整义位页
+        # 剔除行即使无人落码也不进待落码（已裁定），但仍在完整义位页
         rows = [self._row(3, "abandon", "剔除")]
         split = hcd_platform_page._pool_export_sheet_rows(rows, set())
+        assert split["待落码"] == []
         assert split["未处理"] == []
         assert len(split["剔除"]) == 1
         assert len(split["完整义位"]) == 1
@@ -224,7 +238,16 @@ class TestPoolExportSheetSplit:
     def test_all_coded_pending_empty(self):
         rows = [self._row(1, "walk", "保留")]
         split = hcd_platform_page._pool_export_sheet_rows(rows, {1})
-        assert split["未处理"] == []
+        assert split["待落码"] == []
+
+    def test_unprocessed_excluded_from_tocode(self):
+        # 未处理行即使无人落码也不进待落码（未确认 → 不在标注工作队列），
+        # 但出现在完整义位与未处理页
+        rows = [self._row(4, "jump", "未处理")]
+        split = hcd_platform_page._pool_export_sheet_rows(rows, set())
+        assert [r["ID"] for r in split["待落码"]] == []
+        assert [r["ID"] for r in split["未处理"]] == [4]
+        assert [r["ID"] for r in split["完整义位"]] == [4]
 
     def test_row_shape_full_fields(self):
         # 导出行全字段镜像（不截断释义/例句——甄别工作台显示列才截断）
@@ -253,7 +276,7 @@ class TestPoolExportSheetSplit:
 
 
 class TestPoolExportXlsx:
-    """xlsx 序列化锚：页序恒定 + 空库四页仍齐（openpyxl 直读——
+    """xlsx 序列化锚：页序恒定 + 空库五页仍齐（openpyxl 直读——
     pandas 与 openpyxl 版本倾斜的降级路径，data_pages 同款）。"""
 
     ROWS = [{"id": 1, "verb": "walk", "levin_class": "51.1",
@@ -266,68 +289,74 @@ class TestPoolExportXlsx:
         from openpyxl import load_workbook
         data = hcd_platform_page._pool_export_xlsx(self.ROWS, set())
         wb = load_workbook(io.BytesIO(data))
-        assert wb.sheetnames == ["完整义位", "保留", "剔除", "未处理"]
+        assert wb.sheetnames == ["完整义位", "保留", "剔除", "未处理", "待落码"]
         hdr = next(wb["保留"].iter_rows(values_only=True))
         assert hdr[0] == "ID" and "剔除原因" in hdr
 
     def test_empty_pool_pages_still_render(self):
-        # 空库降级：四页恒在场（空表有表头）
+        # 空库降级：五页恒在场（空表有表头）
         from openpyxl import load_workbook
         data = hcd_platform_page._pool_export_xlsx([], set())
         wb = load_workbook(io.BytesIO(data))
-        assert wb.sheetnames == ["完整义位", "保留", "剔除", "未处理"]
+        assert wb.sheetnames == ["完整义位", "保留", "剔除", "未处理", "待落码"]
 
 
 # ============================================
-# batch89：② 标注表分表导出（全部/已标注/未标注三页组）
+# batch91：② 清单当前视图导出（纯函数锚）
 # ============================================
 
-class TestAnnExportSheetSplit:
-    """标注表三分口径锚（_ann_export_sheet_rows）。
+class TestChecklistExport:
+    """清单导出行构型锚（_checklist_export_rows / _checklist_export_xlsx）。
 
-    口径：已标注 = 任一 HCD_CODES 码落码（与清单 ✅ 一致，部分编码算已标）；
-    未标注 = 从未落码；行构型与最终特征矩阵同列序。
+    入参 = 清单当前视图行（全部/仅已标注/仅未标注 过滤后）；标注状态按
+    所选标注人落码派生（与勾选框同口径）。
     """
 
-    @staticmethod
-    def _row(i, feats=None):
-        feats = feats or {}
-        return {"id": i, "verb": f"v{i}", "levin_class": "51.1",
-                "sense_index": "1", "sense_label": f"义{i}",
-                "definition": "d", "example": "e", "status": "保留",
-                "features": feats, "coding_note": None}
+    ROWS = [{"id": 5, "义位": "walk-S1 步行义", "Levin": "51.1",
+             "已标注": True, "AI 初始标注": "有（待审核）"},
+            {"id": 6, "义位": "run-S2 奔跑义", "Levin": "",
+             "已标注": False, "AI 初始标注": "—"}]
 
-    def test_three_way_split(self):
-        rows = [self._row(1, {"P1": 1}), self._row(2, {"A1": 0}),
-                self._row(3)]
-        split = hcd_platform_page._ann_export_sheet_rows(rows, "tester")
-        assert [r["序号"] for r in split["已标注"]] == [1, 2]
-        assert [r["序号"] for r in split["未标注"]] == [3]
-        assert len(split["全部"]) == 3
+    def test_row_shape(self):
+        out = hcd_platform_page._checklist_export_rows(self.ROWS)
+        assert [r["ID"] for r in out] == [5, 6]
+        assert out[0]["标注状态"] == "已标注"
+        assert out[1]["标注状态"] == "未标注"
+        assert out[1]["AI 初始标注"] == "—"
+        assert set(out[0]) == {"ID", "义位", "Levin", "标注状态",
+                               "AI 初始标注"}
 
-    def test_partial_coding_counts_as_annotated(self):
-        # 仅核验列 A1 落码也算已标（清单 ✅ 口径一致：任一特征落码）
-        split = hcd_platform_page._ann_export_sheet_rows(
-            [self._row(1, {"A3": 1})], "tester")
-        assert len(split["已标注"]) == 1 and split["未标注"] == []
-
-    def test_row_columns_match_matrix_export(self):
-        from src.hcd_platform_page import _EXPORT_COLUMNS
-        split = hcd_platform_page._ann_export_sheet_rows(
-            [self._row(1, {"P1": 1})], "tester")
-        out = split["全部"][0]
-        assert set(out) == set(_EXPORT_COLUMNS) - {"原型/边界成员"}
-        assert out["标注者"] == "tester"
-
-
-class TestAnnExportXlsx:
-    """xlsx 序列化锚：页序恒定 + 空库三页仍齐（openpyxl 直读）。"""
-
-    def test_sheet_order(self):
+    def test_xlsx_single_sheet_named_by_view(self):
         from openpyxl import load_workbook
-        data = hcd_platform_page._ann_export_xlsx([], "tester")
+        data = hcd_platform_page._checklist_export_xlsx(self.ROWS, "仅未标注")
         wb = load_workbook(io.BytesIO(data))
-        assert wb.sheetnames == ["全部", "已标注", "未标注"]
+        assert wb.sheetnames == ["仅未标注"]
+        rows = list(wb["仅未标注"].iter_rows(values_only=True))
+        assert rows[0][0] == "ID" and "标注状态" in rows[0]
+        assert rows[1][0] == 5 and rows[1][3] == "已标注"
+
+    def test_xlsx_empty_view_still_renders(self):
+        from openpyxl import load_workbook
+        data = hcd_platform_page._checklist_export_xlsx([], "仅已标注")
+        wb = load_workbook(io.BytesIO(data))
+        assert wb.sheetnames == ["仅已标注"]
+
+
+class TestCustomFlatEntries:
+    """自定义项扁平构序锚（batch91：渲染行与删除回调共用的单一事实源）。"""
+
+    EXT = {"subs": {"M1": [{"code": "M1e", "label": "主体=机器人"},
+                           {"code": "M1f", "label": "主体=车"}]},
+           "options": {"P4": [{"value": 3, "desc": "斜向"}]}}
+
+    def test_order_subs_first_then_options(self):
+        entries = hcd_platform_page._custom_flat_entries(self.EXT)
+        assert [(k, key) for k, key, _e in entries] == [
+            ("subs", "M1"), ("subs", "M1"), ("options", "P4")]
+        assert entries[0][2]["code"] == "M1e"
+
+    def test_empty_ext(self):
+        assert hcd_platform_page._custom_flat_entries({}) == []
 
 
 class TestCustomSubCodeNext:
@@ -349,3 +378,73 @@ class TestCustomSubCodeNext:
         # feature_code 已迁移 VARCHAR(16)；组前缀+1 字母 ≤ 3 字符
         code = hcd_platform_page._custom_sub_code_next("M1", {})
         assert len(code) <= 16
+
+
+class TestWorkflowWorkbook:
+    """④ 七步导出的多 sheet xlsx 纯件。"""
+
+    def test_multisheet_bytes(self):
+        from openpyxl import load_workbook
+
+        data = hcd_platform_page._workbook_bytes({
+            "00_方法与参数": [{"项目": "簇规模 n", "值": 2}],
+            "01_成员": [{"词目": "trundle", "层级": "原型"}],
+        })
+        wb = load_workbook(io.BytesIO(data))
+        assert wb.sheetnames == ["00_方法与参数", "01_成员"]
+        assert wb["01_成员"]["A2"].value == "trundle"
+        assert wb["01_成员"]["B2"].value == "原型"
+
+
+class TestSenseQuery:
+    """② 词目查询纯件（batch96：大小写不敏感，词目/义位标签任一命中）。"""
+
+    def test_blank_matches_all(self):
+        sense = {"verb": "wander", "sense_label": "漫游义"}
+        assert hcd_platform_page._sense_matches_query(sense, "")
+        assert hcd_platform_page._sense_matches_query(sense, "   ")
+
+    def test_verb_case_insensitive_and_label_match(self):
+        sense = {"verb": "wander", "sense_label": "漫游义"}
+        assert hcd_platform_page._sense_matches_query(sense, "WAN")
+        assert hcd_platform_page._sense_matches_query(sense, "漫游")
+        assert not hcd_platform_page._sense_matches_query(sense, "dash")
+
+
+class TestReliabilityReportHelpers:
+    """③ 信度报告：逐特征 α 恒定齐全 + 冲突表导出行（batch94 修复）。"""
+
+    def test_alpha_rows_keep_all_codes_and_negative_values(self):
+        rows = hcd_platform_page._alpha_display_rows({
+            "A1": 0.664, "C1": -0.2158752515090543,
+            "P4": -0.12329827811682637, "M1e": 0.4,
+        })
+        code_key = _t("特征", "Feature")
+        alpha_key = _t("α", "α")
+        verdict_key = _t("判定", "Verdict")
+        codes = [r[code_key] for r in rows]
+        assert codes[:len(hcd_db.HCD_CODES)] == hcd_db.HCD_CODES
+        assert codes[-1] == "M1e"  # 自定义码 Append
+        by_code = {r[code_key]: r for r in rows}
+        # 历史运行缺 M4：明文 —，不让整列消失
+        assert by_code["M4"][alpha_key] is None
+        assert by_code["M4"][verdict_key] == _t("不可算", "n/a")
+        # 负值 α 保留并显式判未达标（图表固定下界曾把负分裁掉）
+        assert by_code["C1"][alpha_key] == -0.216
+        assert by_code["C1"][verdict_key] == _t("未达标", "below")
+
+    def test_conflict_export_rows_resolves_coder_names(self):
+        conflicts = [{
+            "sense_id": 1, "verb": "accompany", "sense_label": "随行陪伴义",
+            "code": "A2", "values": {"1": 0, "459": 1},
+        }]
+        batch = {"id": 3, "coder_primary_id": 1, "coder_second_id": 459}
+        rows = hcd_platform_page._conflict_export_rows(
+            conflicts, batch, {1: "admin", 459: "r7_reviewer"})
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["sense_id"] == 1
+        assert row[_t("主标注者", "primary")] == "admin"
+        assert row[_t("主标注者取值", "primary value")] == 0
+        assert row[_t("副标注者", "second")] == "r7_reviewer"
+        assert row[_t("副标注者取值", "second value")] == 1
