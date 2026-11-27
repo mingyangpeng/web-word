@@ -2799,58 +2799,50 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     schema = _build_cluster_schema_cached(cluster_key, cluster_meta,
                                           member_vectors, feature_meta)
 
-    # —— 母图式概览（batch110：自定义修改 + 一键恢复引擎草稿）——
-    st.markdown(f"<h3 style='{HEADER_H3}'>🧭 共享母图式：{cluster['name']}</h3>",
+    # —— 板块 1：共享母图式（batch116 职责反转：左统计只读 / 右研究者定稿）——
+    st.markdown(f"<h3 style='{HEADER_H3}'>🧭 板块 1 · 共享母图式：{cluster['name']}</h3>",
                 unsafe_allow_html=True)
-    st.caption(_t(
-        "确定性提炼（无随机无 LLM）：binary 均值≥阈值 → 簇共享核心；"
-        "方差>0 → 可变槽位。共 {core} 项核心要素 / {slot} 项可变槽位。",
-        "Deterministic schema extraction.").format(
-            core=len(schema.get("core_features") or []),
-            slot=len(schema.get("variable_slots") or [])))
-    if schema.get("core_features"):
-        st.dataframe(pd.DataFrame([{
-            "核心特征": f["label"], "簇内均值": f["mean"],
-            "取值": f.get("value_label") or f["mean"],
-        } for f in schema["core_features"]]), width='stretch',
-            hide_index=True)
-    slots = schema.get("variable_slots") or []
-    if slots:
-        st.caption(_t(
-            "可变槽位：" + "、".join(
-                f"{s['code']}（{s['label']}）" for s in slots)))
-
     cluster_id = int(cluster["cluster_id"])
     schema_ref = f"run#{run_id}/簇{sel_no}"
-    schema_draft = hcd_template.schema_draft_text(schema)
-    schema_rev = hcd_template.latest_hcd_schema_revision(cluster_id)
-    schema_current = (schema_rev or {}).get("revision_text") or schema_draft
-    st.markdown(f"**{schema_current}**")
-    st.caption(_t(
-        "（人工修订 v{v}）", "(manual revision v{v})").format(
-            v=(schema_rev or {}).get("version")) if schema_rev
-        else _t("（引擎参考草稿，未修订）", "(engine draft)"))
+    sc_stat, sc_def = st.columns([1, 1])
+    with sc_stat:
+        st.caption(_t("引擎参考（只读，不可修改）", "Engine reference (read-only)"))
+        st.info(hcd_template.schema_statistics_text(
+            member_vectors, feature_meta), icon="📊")
+        st.caption(_t(
+            "纯统计：高频共现特征 + 取值分布。图式是认知构型，引擎不作概括。",
+            "Statistics only; the engine does not formulate schemas."))
+    with sc_def:
+        schema_rev = hcd_template.latest_hcd_schema_revision(cluster_id)
+        defined = hcd_template.is_hcd_schema_defined(cluster_id)
+        st.caption(_t("研究者定稿", "Researcher definition"))
+        if not defined:
+            st.warning(_t("尚未定稿——图式由研究者录入，引擎不代写。",
+                          "Not defined yet — the researcher writes the schema."))
+        schema_current = (schema_rev or {}).get("revision_text") or \
+            hcd_template.SCHEMA_UNDEFINED_TEXT
+        st.markdown(f"**{schema_current}**")
+        if schema_rev:
+            st.caption(_t("（v{v}）", "(v{v})").format(v=schema_rev["version"]))
 
     if bool(_REVISE_ROLES & roles):
-        with st.expander(_t("✒️ 共享母图式自定义 / ↩️ 一键恢复",
-                            "✒️ Revise schema / ↩️ Restore draft"),
-                         expanded=False):
+        with st.expander(_t("✒️ 自定义修改 / ↩️ 恢复未定稿",
+                            "✒️ Revise / ↩️ Mark undefined"), expanded=False):
             st.caption(_t(
-                "修改文字保存即版本留痕；「一键恢复」把引擎草稿存为新版本，"
-                "历史可回看（全程留档）。",
-                "Edits are versioned; restore saves the engine draft as a "
-                "new version (history kept)."))
-            # key 带当前文字指纹（同释义模板：修订/恢复后强制重建，不残留旧值）
+                "录入图式名称 + 中英双语定义；保存即版本留痕。「恢复未定稿」"
+                "存为占位新版本，历史不删。",
+                "Write schema name + bilingual definition; versions kept."))
             schema_text = st.text_area(
-                _t("母图式文字", "Schema text"), value=schema_current,
-                height=100, key=f"hcd_schema_text_{cluster_id}_"
-                               f"{hashlib.md5(schema_current.encode()).hexdigest()[:8]}")
+                _t("图式名称 + 中英双语定义", "Schema name + bilingual definition"),
+                value=schema_current, height=130,
+                key=f"hcd_schema_text_{cluster_id}_"
+                    f"{hashlib.md5(schema_current.encode()).hexdigest()[:8]}")
             schema_note = st.text_input(
                 _t("修订要点（可选）", "Revision note (optional)"),
                 key=f"hcd_schema_note_{cluster_id}")
             sc1, sc2 = st.columns(2)
             with sc1:
-                if st.button(_t("保存母图式修改", "Save schema revision"),
+                if st.button(_t("保存母图式定稿", "Save schema definition"),
                              key=f"hcd_btn_schema_save_{cluster_id}",
                              disabled=(schema_text == schema_current
                                        or not schema_text.strip()),
@@ -2863,25 +2855,25 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                         st.error(f"⛔ {e}")
                     else:
                         if res.get("ok"):
-                            ui_kit.flash(_t("母图式已保存（v{v}）。").format(
+                            ui_kit.flash(_t("母图式定稿已保存（v{v}）。").format(
                                 v=res.get("version")))
                             st.rerun()
                         else:
-                            st.error(_t("母图式未保存：") + str(res.get("reason")))
+                            st.error(_t("未保存：") + str(res.get("reason")))
             with sc2:
-                if st.button(_t("↩️ 一键恢复引擎草稿", "↩️ Restore draft"),
+                if st.button(_t("↩️ 恢复未定稿", "↩️ Mark undefined"),
                              key=f"hcd_btn_schema_restore_{cluster_id}",
-                             disabled=(schema_text == schema_draft)):
+                             disabled=not defined):
                     try:
                         res = hcd_template.save_hcd_schema_revision(
-                            cluster_id, schema_draft, me,
-                            note=_t("一键恢复引擎草稿", "restored engine draft"),
+                            cluster_id, hcd_template.SCHEMA_UNDEFINED_TEXT, me,
+                            note=_t("恢复未定稿", "marked undefined"),
                             sense_ref=schema_ref)
                     except PermissionError as e:
                         st.error(f"⛔ {e}")
                     else:
                         if res.get("ok"):
-                            ui_kit.flash(_t("已恢复引擎草稿（v{v}）。").format(
+                            ui_kit.flash(_t("已恢复未定稿（v{v}）。").format(
                                 v=res.get("version")))
                             st.rerun()
                         else:
@@ -2889,21 +2881,110 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     schema_history = hcd_template.list_hcd_schema_revisions(cluster_id)
     if schema_history:
         with st.expander(_t(f"母图式修订历史（{len(schema_history)}）",
-                            "Schema revision history"),
-                         expanded=False):
+                            "Schema revision history"), expanded=False):
             st.dataframe(pd.DataFrame([{
                 "版本": f"v{r['version']}", "时间": r.get("created_at"),
                 "修订人": r.get("edited_by_name") or r.get("edited_by"),
                 "要点": r.get("note") or "",
             } for r in schema_history]), width='stretch', hide_index=True)
 
+    # —— 板块 2：可变参数槽 + 释义句式（batch116 职责反转）——
+    st.markdown(f"<h3 style='{HEADER_H3}'>🧩 板块 2 · 可变参数槽 + 释义句式</h3>",
+                unsafe_allow_html=True)
+    slots_rev = hcd_template.latest_hcd_slots(cluster_id)
+    slots_payload_current = slots_rev or {"slots": [], "sentence": ""}
+    bs_stat, bs_def = st.columns([1, 1])
+    with bs_stat:
+        st.caption(_t("引擎参考（只读，供遴选槽）", "Engine reference (read-only)"))
+        st.info(hcd_template.schema_statistics_text(
+            member_vectors, feature_meta), icon="📊")
+        st.caption(_t(
+            "槽由研究者遴选，引擎不预设槽集合——上表只是取值分布素材。",
+            "Slots are selected by the researcher; the engine only lists distributions."))
+    with bs_def:
+        st.caption(_t(
+            "研究者定稿：逐槽写「码｜中英标签｜占位符｜来源特征｜取值集合」，"
+            "再写占位句式（如 (Figure) [Medium] travels … [boundedness].）。",
+            "Researcher definition: slot rows + placeholder sentence."))
+        st.json(slots_payload_current, expanded=False)
+
+    if bool(_REVISE_ROLES & roles):
+        with st.expander(_t("✒️ 自定义修改 / ↩️ 恢复未定稿（槽与句式）",
+                            "✒️ Revise slots / ↩️ Mark undefined"), expanded=False):
+            st.caption(_t(
+                "每行一个槽；取值集合用逗号分隔（如 bounded=有界,unbounded=无界）。"
+                "占位符即句式里的 [xxx]。保存即版本留痕。",
+                "One slot per row; values comma-separated; placeholder = [xxx]."))
+            df_slots = pd.DataFrame(
+                slots_payload_current.get("slots") or [],
+                columns=["id", "label_zh", "label_en", "placeholder",
+                         "source_feature", "values"])
+            edited = st.data_editor(
+                df_slots, num_rows="dynamic", width='stretch',
+                hide_index=True, key=f"hcd_slots_editor_{cluster_id}")
+            sentence = st.text_input(
+                _t("占位释义句式", "Placeholder sentence"),
+                value=slots_payload_current.get("sentence") or "",
+                key=f"hcd_slots_sentence_{cluster_id}")
+            sl1, sl2 = st.columns(2)
+            with sl1:
+                if st.button(_t("保存槽与句式定稿", "Save slots & sentence"),
+                             key=f"hcd_btn_slots_save_{cluster_id}", type="primary"):
+                    rows = edited.to_dict("records") if hasattr(edited, "to_dict") else []
+                    payload = hcd_template.slots_payload(rows, sentence)
+                    if not payload["slots"] or not payload["sentence"]:
+                        st.error(_t("至少填一个槽和占位句式。", "Need a slot and a sentence."))
+                    else:
+                        try:
+                            res = hcd_template.save_hcd_slots(
+                                cluster_id, payload, me,
+                                note=_t("研究者定稿槽与句式", "researcher-defined"),
+                                sense_ref=schema_ref)
+                        except PermissionError as e:
+                            st.error(f"⛔ {e}")
+                        else:
+                            if res.get("ok"):
+                                ui_kit.flash(_t("槽与句式已保存（v{v}）。").format(
+                                    v=res.get("version")))
+                                st.rerun()
+                            else:
+                                st.error(_t("未保存：") + str(res.get("reason")))
+            with sl2:
+                if st.button(_t("↩️ 恢复未定稿（槽与句式）", "↩️ Mark undefined"),
+                             key=f"hcd_btn_slots_clear_{cluster_id}",
+                             disabled=not slots_rev):
+                    empty = hcd_template.slots_payload([], "")
+                    try:
+                        res = hcd_template.save_hcd_slots(
+                            cluster_id, empty, me,
+                            note=_t("恢复未定稿", "marked undefined"),
+                            sense_ref=schema_ref)
+                    except PermissionError as e:
+                        st.error(f"⛔ {e}")
+                    else:
+                        if res.get("ok"):
+                            ui_kit.flash(_t("槽与句式已恢复未定稿（v{v}）。").format(
+                                v=res.get("version")))
+                            st.rerun()
+                        else:
+                            st.error(_t("恢复未保存：") + str(res.get("reason")))
+    slots_history = hcd_template.list_hcd_slots_revisions(cluster_id)
+    if slots_history:
+        with st.expander(_t(f"槽与句式修订历史（{len(slots_history)}）",
+                            "Slots & sentence history"), expanded=False):
+            st.dataframe(pd.DataFrame([{
+                "版本": f"v{r['version']}", "时间": r.get("created_at"),
+                "修订人": r.get("edited_by_name") or r.get("edited_by"),
+                "要点": r.get("note") or "",
+            } for r in slots_history]), width='stretch', hide_index=True)
+
     # —— 逐义位模板 + 人工修订 ——
-    st.markdown(f"<h3 style='{HEADER_H3}'>📝 释义模板（母图式 + 可变参数槽）</h3>",
+    st.markdown(f"<h3 style='{HEADER_H3}'>📝 板块 3 · 义位释义实例化</h3>",
                 unsafe_allow_html=True)
     st.caption(_t(
-        "AI/确定性引擎仅给出参考草稿（无随机），**所有定稿由编者人工裁定**："
-        "修改文字保存即版本留痕，历史与草稿并排可回看（需求步骤 5 口径）。",
-        "Engine output is a deterministic draft; editors decide the final text."))
+        "引擎只做机械填槽与统计参考，**所有定稿由研究者裁定**："
+        "修改文字保存即版本留痕，历史与初稿并排可回看。",
+        "The engine only maps slots; the researcher decides the final text."))
     sense_ids = [int(m["sense_id"]) for m in members]
     sel_sid = st.selectbox(
         _t("选择义位", "Select sense"), sense_ids,
@@ -2924,8 +3005,63 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
          "language": "en", "source_dict": "OALD10"},
         vector, schema, feature_meta)
 
+    # —— 板块 3：槽取值预览 + 生成释义（batch116 职责反转）——
+    st.caption(_t(
+        "以下为该义位的 19 维标注与槽映射结果（只读，来自②标注）；"
+        "引擎只做机械填槽，定稿仍由研究者裁定。",
+        "Slot mapping preview (read-only); the researcher decides the final text."))
+    slot_rows_preview = []
+    slot_values: Dict[str, str] = {}
+    for slot in slots_payload_current.get("slots") or []:
+        src = slot.get("source_feature") or ""
+        raw = vector.get(src) if src else None
+        # 机械映射：编码值 → 槽取值标签（研究者定稿的 values 里找 code）
+        mapped = "—"
+        if raw is not None:
+            for item in slot.get("values") or []:
+                try:
+                    if int(item.get("code")) == int(raw):
+                        mapped = item.get("label") or str(raw)
+                        break
+                except (TypeError, ValueError):
+                    if item.get("code") == str(raw):
+                        mapped = item.get("label") or str(raw)
+                        break
+            else:
+                mapped = str(raw)
+        slot_values[slot["id"]] = mapped
+        slot_rows_preview.append({
+            "槽": slot["id"], "中英标签": (slot.get("label_zh") or "") + " / "
+                                     + (slot.get("label_en") or ""),
+            "来源特征": src or "人工填写", "编码值": raw if raw is not None else "—",
+            "槽取值": mapped,
+        })
+    if slot_rows_preview:
+        st.dataframe(pd.DataFrame(slot_rows_preview), width='stretch', hide_index=True)
+    else:
+        st.info(_t("簇模板尚未定稿槽——板块 2 定稿后此处显示映射。",
+                   "No slots defined yet — define them in board 2."))
+    gen_col, oald_col = st.columns([1, 1])
+    with gen_col:
+        if st.button(_t("⚙️ 生成释义初稿", "⚙️ Generate draft"),
+                     key=f"hcd_btn_gen_{sel_sid}",
+                     disabled=not slots_payload_current.get("sentence")):
+            figure = (sense_row.get("definition") or "").split()[0] if \
+                sense_row.get("definition") else ""
+            generated = hcd_template.instantiate_sentence(
+                slots_payload_current, slot_values, figure)
+            if generated:
+                st.session_state[f"hcd_generated_{sel_sid}"] = generated
+                ui_kit.flash(_t("初稿已生成，填入下方编辑框。", "Draft generated."))
+            else:
+                st.error(_t("句式为空，无法生成。", "Empty sentence."))
+    with oald_col:
+        st.caption(_t("OALD10 原文对照", "OALD10 original"))
+        st.markdown(sense_row.get("definition") or "—")
+    generated_text = st.session_state.get(f"hcd_generated_{sel_sid}")
+
     rev = hcd_template.latest_hcd_revision(sel_sid)
-    current_text = (rev or {}).get("revision_text") or tpl["template_text"]
+    current_text = (rev or {}).get("revision_text") or generated_text or tpl["template_text"]
     st.markdown(f"**{current_text}**")
     rev_note = _t("（人工修订 v{v}）", "(manual revision v{v})").format(
         v=(rev or {}).get("version")) if rev else _t("（引擎参考草稿，未修订）",
@@ -2954,10 +3090,18 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                              key=f"hcd_btn_tpl_save_{sel_sid}",
                              disabled=new_text == current_text or not new_text.strip(),
                              type="primary"):
+                    # 溯源：模板版本 + 槽版本 + 编码指纹（可回答「哪版模板生成」）
+                    schema_ver = (hcd_template.latest_hcd_schema_revision(
+                        cluster_id) or {}).get("version", 0)
+                    slots_ver = (slots_rev or {}).get("version", 0) if slots_rev else 0
+                    coding_fp = hashlib.md5(json.dumps(
+                        vector, sort_keys=True, default=str).encode()).hexdigest()[:8]
+                    provenance = (f"[溯源 图式v{schema_ver}/槽v{slots_ver}/编码{coding_fp}] "
+                                  f"{rev_note_input or ''}").strip()
                     try:
                         result = hcd_template.save_hcd_revision(
                             sel_sid, new_text, me,
-                            note=rev_note_input or None,
+                            note=provenance,
                             sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
                     except PermissionError as e:  # 数据层闸兜底
                         st.error(f"⛔ {e}")
@@ -2990,17 +3134,17 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
 
     # 基线对照（需求步骤 5：修订版本留痕，和基线输出对照）
     if rev:
-        with st.expander(_t("⚖️ 基线对照：引擎草稿 vs 人工定稿",
+        with st.expander(_t("⚖️ 初稿对照：引擎生成 vs 研究者定稿",
                             "⚖️ Baseline vs revised"), expanded=False):
             base_col, final_col = st.columns(2)
             with base_col:
                 st.markdown(f"**{_t('基线（引擎草稿）', 'Baseline (engine draft)')}**")
                 st.markdown(tpl["template_text"])
             with final_col:
-                st.markdown(f"**{_t('定稿（人工修订 v%s）' % rev['version'], 'Final')}**")
+                st.markdown(f"**{_t('定稿（研究者修订 v%s）' % rev['version'], 'Final')}**")
                 st.markdown((rev or {}).get("revision_text") or "")
 
-    with st.expander(_t("四维模板结构", "Four-dimension structure"),
+    with st.expander(_t("语义参数维度结构", "Four-dimension structure"),
                      expanded=False):
         st.markdown(f"**{_t('图式维度', 'Schema')}**："
                     f"{(tpl['图式维度'] or {}).get('name') or '—'}")

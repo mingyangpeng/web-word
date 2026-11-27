@@ -180,15 +180,30 @@ class TestRevisionPersistence:
 class TestSchemaRevision:
     """batch110：簇级母图式草稿文字 + 自定义/一键恢复往返（复用修订表零新表）。"""
 
-    def test_schema_draft_text(self):
+    def test_schema_stats_text_is_statistics_only(self):
+        """batch116 职责重定义：引擎只统计，不产出图式/概括措辞。"""
+        members = [
+            {"P1": 1, "M1a": 1, "M2": 2},
+            {"P1": 1, "M1a": 1, "M2": 1},
+            {"P1": 0, "M1b": 1, "M2": 0},
+            {"P1": 1, "M1a": 1, "M2": 2},
+        ]
+        text = hcd_template.schema_statistics_text(members)
+        assert "本簇共 4 个义位" in text
+        assert "高频共现特征" in text and "特征取值分布" in text
+        assert "3/4=75%" in text  # P1 出现 3/4
+        for word in ("共享", "图式", "可变参数", "本簇共享"):
+            assert word not in text, word
+        assert "无成员" in hcd_template.schema_statistics_text([])
+
+    def test_schema_draft_text_legacy_is_statistics_framed(self):
         schema = {"core_features": [
             {"code": "M1a", "label": "M1a 主体 = 人", "mean": 1.0,
              "value_label": "人"}],
             "variable_slots": [{"code": "M2", "label": "M2 行进样态"}]}
         text = hcd_template.schema_draft_text(schema)
-        assert "共享" in text and "人" in text and "M2" in text
-        assert "可变" in text
-        assert "无可提炼" in hcd_template.schema_draft_text({})
+        assert "统计参考" in text and "M2" in text
+        assert "本簇共享" not in text
 
     def test_schema_revision_restore_roundtrip(self, template_sandbox):
         admin = verify_login_full(_DEFAULT_ADMIN_USERNAME, _DEFAULT_ADMIN_PASSWORD)
@@ -211,3 +226,30 @@ class TestSchemaRevision:
         assert len(hist) == 2 and hist[0]["note"] == "一键恢复引擎草稿"
         # 义位级修订不受影响（命名空间隔离）
         assert hcd_template.latest_hcd_revision(cid) is None
+
+
+class TestSlotsAndInstantiation:
+    """batch116：结构化槽定义 + 占位句式实例化（纯函数，不碰库）。"""
+
+    def test_slots_payload_parsing(self):
+        rows = [{
+            "id": "P3", "label_zh": "事件有界性", "label_en": "Event boundedness",
+            "placeholder": "boundedness", "source_feature": "P5",
+            "values": "bounded=有界,unbounded=无界",
+        }, {"id": "", "label_zh": "空行跳过"}]
+        payload = hcd_template.slots_payload(rows, "(Figure) [boundedness].")
+        assert len(payload["slots"]) == 1
+        slot = payload["slots"][0]
+        assert slot["values"] == [
+            {"code": "bounded", "label": "有界"},
+            {"code": "unbounded", "label": "无界"}]
+        assert payload["sentence"] == "(Figure) [boundedness]."
+
+    def test_instantiate_sentence(self):
+        payload = {"sentence": "[Figure] [Medium] travels [boundedness]."}
+        out = hcd_template.instantiate_sentence(
+            payload, {"Medium": "on foot", "boundedness": "unbounded"}, "A person")
+        assert out == "A person on foot travels unbounded."
+        # 未提供的槽原样保留，不猜
+        out2 = hcd_template.instantiate_sentence(payload, {"Medium": "by car"})
+        assert "[boundedness]" in out2
