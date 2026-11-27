@@ -2834,9 +2834,11 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                 "历史可回看（全程留档）。",
                 "Edits are versioned; restore saves the engine draft as a "
                 "new version (history kept)."))
+            # key 带当前文字指纹（同释义模板：修订/恢复后强制重建，不残留旧值）
             schema_text = st.text_area(
                 _t("母图式文字", "Schema text"), value=schema_current,
-                height=100, key=f"hcd_schema_text_{cluster_id}")
+                height=100, key=f"hcd_schema_text_{cluster_id}_"
+                               f"{hashlib.md5(schema_current.encode()).hexdigest()[:8]}")
             schema_note = st.text_input(
                 _t("修订要点（可选）", "Revision note (optional)"),
                 key=f"hcd_schema_note_{cluster_id}")
@@ -2949,14 +2951,20 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     # 闸与 template_revision_db.CAN_REVISE_ROLES 对齐（sys_admin 不在数据层
     # 允许集——页面放行会让其保存必抛 PermissionError 崩页，P1-6）
     if bool(_REVISE_ROLES & roles):
-        with st.expander(_t("✒️ 人工修订（版本留痕）", "✒️ Revise (versioned)"),
+        with st.expander(_t("✒️ 自定义修改 / ↩️ 一键恢复（版本留痕）",
+                            "✒️ Revise / ↩️ Restore draft (versioned)"),
                          expanded=False, on_change="rerun"):
+            # key 带当前文字指纹：保存修订/一键恢复后 current_text 变化 →
+            # key 随之变化，Streamlit 不再用 session_state 旧值覆盖 value，
+            # 编辑框即时跟随展示区（切换义位、恢复草稿都正确）
             new_text = st.text_area(_t("模板文字", "Template text"),
                                     value=current_text, height=120,
-                                    key=f"hcd_tpl_text_{sel_sid}")
+                                    key=f"hcd_tpl_text_{sel_sid}_"
+                                        f"{hashlib.md5(current_text.encode()).hexdigest()[:8]}")
             rev_note_input = st.text_input(
                 _t("修订要点（可选）", "Revision note (optional)"),
-                key=f"hcd_tpl_note_{sel_sid}")
+                key=f"hcd_tpl_note_{sel_sid}_"
+                    f"{hashlib.md5(current_text.encode()).hexdigest()[:8]}")
             sv1, sv2 = st.columns(2)
             with sv1:
                 if st.button(_t("保存修订", "Save revision"),
