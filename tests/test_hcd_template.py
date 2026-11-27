@@ -175,3 +175,39 @@ class TestRevisionPersistence:
         sid = int(hcd_db.list_senses()[0]["id"])
         assert hcd_template.latest_hcd_revision(sid) is None
         assert hcd_template.list_hcd_revisions(sid) == []
+
+
+class TestSchemaRevision:
+    """batch110：簇级母图式草稿文字 + 自定义/一键恢复往返（复用修订表零新表）。"""
+
+    def test_schema_draft_text(self):
+        schema = {"core_features": [
+            {"code": "M1a", "label": "M1a 主体 = 人", "mean": 1.0,
+             "value_label": "人"}],
+            "variable_slots": [{"code": "M2", "label": "M2 行进样态"}]}
+        text = hcd_template.schema_draft_text(schema)
+        assert "共享" in text and "人" in text and "M2" in text
+        assert "可变" in text
+        assert "无可提炼" in hcd_template.schema_draft_text({})
+
+    def test_schema_revision_restore_roundtrip(self, template_sandbox):
+        admin = verify_login_full(_DEFAULT_ADMIN_USERNAME, _DEFAULT_ADMIN_PASSWORD)
+        if admin is None:
+            pytest.skip("内置管理员不可用（口令已改）——跳过权限路径用例")
+        cid = 777  # 簇主键（与义位 id 空间隔离：category=hcd_schema）
+        assert hcd_template.latest_hcd_schema_revision(cid) is None
+        draft = "本簇共享：主体=人；可变参数：M2 行进样态"
+        assert hcd_template.save_hcd_schema_revision(
+            cid, "人工改写版", admin, note="自定义", sense_ref="run#3/簇1"
+        ).get("ok") is True
+        assert hcd_template.latest_hcd_schema_revision(cid)["revision_text"] == "人工改写版"
+        # 一键恢复 = 草稿存为新版本，历史留痕（v1 自定义 / v2 恢复）
+        assert hcd_template.save_hcd_schema_revision(
+            cid, draft, admin, note="一键恢复引擎草稿",
+            sense_ref="run#3/簇1").get("ok") is True
+        latest = hcd_template.latest_hcd_schema_revision(cid)
+        assert latest["revision_text"] == draft and latest["version"] == 2
+        hist = hcd_template.list_hcd_schema_revisions(cid)
+        assert len(hist) == 2 and hist[0]["note"] == "一键恢复引擎草稿"
+        # 义位级修订不受影响（命名空间隔离）
+        assert hcd_template.latest_hcd_revision(cid) is None

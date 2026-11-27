@@ -2780,7 +2780,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     schema = _build_cluster_schema_cached(cluster_key, cluster_meta,
                                           member_vectors, feature_meta)
 
-    # —— 母图式概览 ——
+    # —— 母图式概览（batch110：自定义修改 + 一键恢复引擎草稿）——
     st.markdown(f"<h3 style='{HEADER_H3}'>🧭 共享母图式：{cluster['name']}</h3>",
                 unsafe_allow_html=True)
     st.caption(_t(
@@ -2800,6 +2800,81 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
         st.caption(_t(
             "可变槽位：" + "、".join(
                 f"{s['code']}（{s['label']}）" for s in slots)))
+
+    cluster_id = int(cluster["cluster_id"])
+    schema_ref = f"run#{run_id}/簇{sel_no}"
+    schema_draft = hcd_template.schema_draft_text(schema)
+    schema_rev = hcd_template.latest_hcd_schema_revision(cluster_id)
+    schema_current = (schema_rev or {}).get("revision_text") or schema_draft
+    st.markdown(f"**{schema_current}**")
+    st.caption(_t(
+        "（人工修订 v{v}）", "(manual revision v{v})").format(
+            v=(schema_rev or {}).get("version")) if schema_rev
+        else _t("（引擎参考草稿，未修订）", "(engine draft)"))
+
+    if bool(_REVISE_ROLES & roles):
+        with st.expander(_t("✒️ 共享母图式自定义 / ↩️ 一键恢复",
+                            "✒️ Revise schema / ↩️ Restore draft"),
+                         expanded=False, on_change="rerun"):
+            st.caption(_t(
+                "修改文字保存即版本留痕；「一键恢复」把引擎草稿存为新版本，"
+                "历史可回看（全程留档）。",
+                "Edits are versioned; restore saves the engine draft as a "
+                "new version (history kept)."))
+            schema_text = st.text_area(
+                _t("母图式文字", "Schema text"), value=schema_current,
+                height=100, key=f"hcd_schema_text_{cluster_id}")
+            schema_note = st.text_input(
+                _t("修订要点（可选）", "Revision note (optional)"),
+                key=f"hcd_schema_note_{cluster_id}")
+            sc1, sc2 = st.columns(2)
+            with sc1:
+                if st.button(_t("保存母图式修改", "Save schema revision"),
+                             key=f"hcd_btn_schema_save_{cluster_id}",
+                             disabled=(schema_text == schema_current
+                                       or not schema_text.strip()),
+                             type="primary"):
+                    try:
+                        res = hcd_template.save_hcd_schema_revision(
+                            cluster_id, schema_text, me,
+                            note=schema_note or None, sense_ref=schema_ref)
+                    except PermissionError as e:
+                        st.error(f"⛔ {e}")
+                    else:
+                        if res.get("ok"):
+                            ui_kit.flash(_t("母图式已保存（v{v}）。").format(
+                                v=res.get("version")))
+                            st.rerun()
+                        else:
+                            st.error(_t("母图式未保存：") + str(res.get("reason")))
+            with sc2:
+                if st.button(_t("↩️ 一键恢复引擎草稿", "↩️ Restore draft"),
+                             key=f"hcd_btn_schema_restore_{cluster_id}",
+                             disabled=(schema_text == schema_draft)):
+                    try:
+                        res = hcd_template.save_hcd_schema_revision(
+                            cluster_id, schema_draft, me,
+                            note=_t("一键恢复引擎草稿", "restored engine draft"),
+                            sense_ref=schema_ref)
+                    except PermissionError as e:
+                        st.error(f"⛔ {e}")
+                    else:
+                        if res.get("ok"):
+                            ui_kit.flash(_t("已恢复引擎草稿（v{v}）。").format(
+                                v=res.get("version")))
+                            st.rerun()
+                        else:
+                            st.error(_t("恢复未保存：") + str(res.get("reason")))
+    schema_history = hcd_template.list_hcd_schema_revisions(cluster_id)
+    if schema_history:
+        with st.expander(_t(f"母图式修订历史（{len(schema_history)}）",
+                            "Schema revision history"),
+                         expanded=False, on_change="rerun"):
+            st.dataframe(pd.DataFrame([{
+                "版本": f"v{r['version']}", "时间": r.get("created_at"),
+                "修订人": r.get("edited_by_name") or r.get("edited_by"),
+                "要点": r.get("note") or "",
+            } for r in schema_history]), width='stretch', hide_index=True)
 
     # —— 逐义位模板 + 人工修订 ——
     st.markdown(f"<h3 style='{HEADER_H3}'>📝 释义模板（母图式 + 可变参数槽）</h3>",
@@ -2869,24 +2944,45 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
             rev_note_input = st.text_input(
                 _t("修订要点（可选）", "Revision note (optional)"),
                 key=f"hcd_tpl_note_{sel_sid}")
-            if st.button(_t("保存修订", "Save revision"),
-                         key=f"hcd_btn_tpl_save_{sel_sid}",
-                         disabled=new_text == current_text or not new_text.strip(),
-                         type="primary"):
-                try:
-                    result = hcd_template.save_hcd_revision(
-                        sel_sid, new_text, me,
-                        note=rev_note_input or None,
-                        sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
-                except PermissionError as e:  # 数据层闸兜底
-                    st.error(f"⛔ {e}")
-                    return
-                if result.get("ok"):
-                    ui_kit.flash(_t("修订已保存（v{v}）。",
-                                    ).format(v=result.get("version")))
-                    st.rerun()
-                else:
-                    st.error(_t("修订未保存：") + str(result.get("reason")))
+            sv1, sv2 = st.columns(2)
+            with sv1:
+                if st.button(_t("保存修订", "Save revision"),
+                             key=f"hcd_btn_tpl_save_{sel_sid}",
+                             disabled=new_text == current_text or not new_text.strip(),
+                             type="primary"):
+                    try:
+                        result = hcd_template.save_hcd_revision(
+                            sel_sid, new_text, me,
+                            note=rev_note_input or None,
+                            sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
+                    except PermissionError as e:  # 数据层闸兜底
+                        st.error(f"⛔ {e}")
+                        return
+                    if result.get("ok"):
+                        ui_kit.flash(_t("修订已保存（v{v}）。",
+                                        ).format(v=result.get("version")))
+                        st.rerun()
+                    else:
+                        st.error(_t("修订未保存：") + str(result.get("reason")))
+            with sv2:
+                if st.button(_t("↩️ 一键恢复引擎草稿", "↩️ Restore draft"),
+                             key=f"hcd_btn_tpl_restore_{sel_sid}",
+                             disabled=(not rev or
+                                       current_text == tpl["template_text"])):
+                    try:
+                        result = hcd_template.save_hcd_revision(
+                            sel_sid, tpl["template_text"], me,
+                            note=_t("一键恢复引擎草稿", "restored engine draft"),
+                            sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
+                    except PermissionError as e:
+                        st.error(f"⛔ {e}")
+                        return
+                    if result.get("ok"):
+                        ui_kit.flash(_t("已恢复引擎草稿（v{v}）。").format(
+                            v=result.get("version")))
+                        st.rerun()
+                    else:
+                        st.error(_t("恢复未保存：") + str(result.get("reason")))
     history = hcd_template.list_hcd_revisions(sel_sid)
     if history:
         with st.expander(_t(f"修订历史（{len(history)}）", "Revision history"),

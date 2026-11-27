@@ -164,3 +164,54 @@ def latest_hcd_revisions(sense_ids: List[int]) -> Dict[int, Dict[str, Any]]:
 def list_hcd_revisions(sense_id: int, limit: int = 20) -> List[Dict[str, Any]]:
     """修订历史（新在前；list_revisions 无 limit 参数，此处切片截断）。"""
     return list_revisions(HCD_CATEGORY, HCD_LANGUAGE, sense_id)[:limit]
+
+
+# ============================================
+# 共享母图式文字 + 簇级修订（batch110：⑤ 切换簇后可自定义/一键恢复）
+# ============================================
+# 母图式是「运行×簇」级对象，复用 template_revisions 整张表零新表：
+#   category="hcd_schema" / language="en" / sense_id=cluster_id（簇主键唯一），
+#   sense_ref="run#N/簇M" 供历史表人类可读。与义位级 hcd/en/sense_id 互不串。
+
+HCD_SCHEMA_CATEGORY = "hcd_schema"
+
+
+def schema_draft_text(schema: Dict[str, Any]) -> str:
+    """母图式引擎草稿文字（确定性、无 LLM；与释义模板同一「可恢复基线」）。
+
+    输出形如「本簇共享 [主体=人/动物、以…方式]；可变参数：M2 行进样态、
+    P5 路径构型。」——核心要素取 value_label/mean，槽位取 code+label。
+    """
+    core = schema.get("core_features") or []
+    slots = schema.get("variable_slots") or []
+    parts: List[str] = []
+    if core:
+        core_desc = "、".join(
+            f"{f.get('label') or f.get('code')}"
+            + (f"（{f.get('value_label')}）" if f.get("value_label") else "")
+            for f in core)
+        parts.append(f"本簇共享：{core_desc}")
+    if slots:
+        slot_desc = "、".join(
+            f"{s.get('code')} {s.get('label') or ''}".strip() for s in slots)
+        parts.append(f"可变参数：{slot_desc}")
+    return "；".join(parts) if parts else "本簇无可提炼的共享语义要素。"
+
+
+def save_hcd_schema_revision(cluster_id: int, text: str, actor: Any,
+                             note: Optional[str] = None,
+                             sense_ref: Optional[str] = None) -> Dict[str, Any]:
+    """母图式人工修订（簇级定位；版本自增留痕，权限同 template_revision_db）。"""
+    return save_revision(HCD_SCHEMA_CATEGORY, HCD_LANGUAGE, cluster_id,
+                         text, actor, note=note, sense_ref=sense_ref)
+
+
+def latest_hcd_schema_revision(cluster_id: int) -> Optional[Dict[str, Any]]:
+    """簇最新母图式修订（无/库降级 → None——回退引擎草稿）。"""
+    return get_latest_revision(HCD_SCHEMA_CATEGORY, HCD_LANGUAGE, cluster_id)
+
+
+def list_hcd_schema_revisions(cluster_id: int,
+                              limit: int = 20) -> List[Dict[str, Any]]:
+    """簇母图式修订历史（新在前）。"""
+    return list_revisions(HCD_SCHEMA_CATEGORY, HCD_LANGUAGE, cluster_id)[:limit]
