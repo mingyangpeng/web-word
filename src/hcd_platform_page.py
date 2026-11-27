@@ -178,6 +178,22 @@ def _gate(allowed: set, action: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _tab_index_from_query(value: Any, n_tabs: int) -> int:
+    """URL hcd_tab → 页签索引（batch111 首次点击跳转修复；纯函数供锚）。
+
+    Streamlit 1.57 的 ``query_params.get`` 在多值/重复键时返回 list（如
+    ``['4']``），旧代码 ``int(list)`` 抛 TypeError → 落 except 取 default=0
+    → 首次点击保存按钮触发 rerun 时页签被 default 拉回①。统一取值：list
+    取首个元素再转 int，越界夹到 [0, n_tabs-1]，非法值兜 0。
+    """
+    try:
+        if isinstance(value, (list, tuple)):
+            value = value[0] if value else 0
+        return min(max(int(value or 0), 0), max(n_tabs - 1, 0))
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
 def render_hcd_platform_page() -> None:
     """页面入口：登录门 → 页头（logo + 标题）→ 七步 tab。"""
     me = _current_user()
@@ -211,11 +227,8 @@ def render_hcd_platform_page() -> None:
         _t("⑥ 辅助模块", "⑥ Auxiliary Modules"),
         _t("⑦ 复现材料导出", "⑦ Replication Export"),
     ]
-    try:
-        _default_tab = min(max(int(st.query_params.get("hcd_tab", 0) or 0),
-                               0), len(_hcd_tab_labels) - 1)
-    except (TypeError, ValueError):
-        _default_tab = 0
+    _default_tab = _tab_index_from_query(
+        st.query_params.get("hcd_tab", 0), len(_hcd_tab_labels))
     tabs = st.tabs(_hcd_tab_labels, key="hcd_tab",
                    default=_hcd_tab_labels[_default_tab],
                    on_change="rerun")

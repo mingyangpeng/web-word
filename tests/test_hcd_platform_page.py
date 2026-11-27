@@ -42,6 +42,26 @@ def _matrix(members_spec):
                         for sid, feats in members_spec]}
 
 
+class TestTabIndexFromQuery:
+    """batch111：URL 页签索引兼容 Streamlit 1.57 的 list 取值（首次点击跳转）。"""
+
+    def test_list_value_keeps_tab(self):
+        # Streamlit 1.57 query_params.get 返回 ['4']——必须取 4 而非落 0（=①）
+        assert hcd_platform_page._tab_index_from_query(["4"], 7) == 4
+        assert hcd_platform_page._tab_index_from_query(["0"], 7) == 0
+
+    def test_scalar_and_invalid(self):
+        assert hcd_platform_page._tab_index_from_query("5", 7) == 5
+        assert hcd_platform_page._tab_index_from_query(2, 7) == 2
+        assert hcd_platform_page._tab_index_from_query(None, 7) == 0
+        assert hcd_platform_page._tab_index_from_query("abc", 7) == 0
+        assert hcd_platform_page._tab_index_from_query([], 7) == 0
+
+    def test_clamp_out_of_range(self):
+        assert hcd_platform_page._tab_index_from_query("99", 7) == 6
+        assert hcd_platform_page._tab_index_from_query("-3", 7) == 0
+
+
 class TestGate:
     """角色闸门包装：require_role_interactive 异常 → st.error → None。"""
 
