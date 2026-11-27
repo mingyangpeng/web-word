@@ -3041,8 +3041,10 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     else:
         st.info(_t("簇模板尚未定稿槽——板块 2 定稿后此处显示映射。",
                    "No slots defined yet — define them in board 2."))
-    gen_col, oald_col = st.columns([1, 1])
-    with gen_col:
+    # 左：引擎初稿参考（只读）　右：研究者定稿编辑区（与板块 1/2 布局一致）
+    ref_col, def_col = st.columns([1, 1])
+    with ref_col:
+        st.caption(_t("引擎初稿参考（只读，机械填槽）", "Engine draft reference (read-only)"))
         if st.button(_t("⚙️ 生成释义初稿", "⚙️ Generate draft"),
                      key=f"hcd_btn_gen_{sel_sid}",
                      disabled=not slots_payload_current.get("sentence")):
@@ -3052,45 +3054,46 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                 slots_payload_current, slot_values, figure)
             if generated:
                 st.session_state[f"hcd_generated_{sel_sid}"] = generated
-                ui_kit.flash(_t("初稿已生成，填入下方编辑框。", "Draft generated."))
+                ui_kit.flash(_t("初稿已生成，见下方参考区。", "Draft generated."))
             else:
                 st.error(_t("句式为空，无法生成。", "Empty sentence."))
-    with oald_col:
+        generated_text = st.session_state.get(f"hcd_generated_{sel_sid}")
+        if generated_text:
+            st.info(generated_text, icon="⚙️")
+            st.caption(_t("（引擎机械初稿，非定稿）", "(engine draft, not final)"))
+        else:
+            st.caption(_t("点上方按钮生成初稿。", "Click Generate to see a draft."))
         st.caption(_t("OALD10 原文对照", "OALD10 original"))
         st.markdown(sense_row.get("definition") or "—")
-    generated_text = st.session_state.get(f"hcd_generated_{sel_sid}")
 
     rev = hcd_template.latest_hcd_revision(sel_sid)
     current_text = (rev or {}).get("revision_text") or generated_text or tpl["template_text"]
-    st.markdown(f"**{current_text}**")
-    rev_note = _t("（人工修订 v{v}）", "(manual revision v{v})").format(
-        v=(rev or {}).get("version")) if rev else _t("（引擎参考草稿，未修订）",
-                                                     "(engine draft)")
-    st.caption(f"{rev_note}　·　OALD10 对照：{sense_row.get('definition') or '—'}")
-    # 闸与 template_revision_db.CAN_REVISE_ROLES 对齐（sys_admin 不在数据层
-    # 允许集——页面放行会让其保存必抛 PermissionError 崩页，P1-6）
-    if bool(_REVISE_ROLES & roles):
-        with st.expander(_t("✒️ 自定义修改 / ↩️ 一键恢复（版本留痕）",
-                            "✒️ Revise / ↩️ Restore draft (versioned)"),
-                         expanded=True):
-            # key 带当前文字指纹：保存修订/一键恢复后 current_text 变化 →
-            # key 随之变化，Streamlit 不再用 session_state 旧值覆盖 value，
-            # 编辑框即时跟随展示区（切换义位、恢复草稿都正确）
-            new_text = st.text_area(_t("模板文字", "Template text"),
-                                    value=current_text, height=120,
-                                    key=f"hcd_tpl_text_{sel_sid}_"
-                                        f"{hashlib.md5(current_text.encode()).hexdigest()[:8]}")
+    with def_col:
+        st.caption(_t("研究者定稿编辑区", "Researcher final-definition editor"))
+        if not rev:
+            st.caption(_t("当前为引擎初稿——定稿由研究者裁定。",
+                          "Currently the engine draft; the researcher decides."))
+        else:
+            st.caption(_t("（研究者修订 v{v}）", "(researcher v{v})").format(
+                v=rev["version"]))
+        # 闸与 template_revision_db.CAN_REVISE_ROLES 对齐
+        if bool(_REVISE_ROLES & roles):
+            # key 带当前文字指纹：修订/恢复后强制重建，编辑框即时跟随
+            new_text = st.text_area(
+                _t("释义定稿文字", "Definition final text"),
+                value=current_text, height=140,
+                key=f"hcd_tpl_text_{sel_sid}_"
+                    f"{hashlib.md5(current_text.encode()).hexdigest()[:8]}")
             rev_note_input = st.text_input(
                 _t("修订要点（可选）", "Revision note (optional)"),
                 key=f"hcd_tpl_note_{sel_sid}_"
                     f"{hashlib.md5(current_text.encode()).hexdigest()[:8]}")
             sv1, sv2 = st.columns(2)
             with sv1:
-                if st.button(_t("保存修订", "Save revision"),
+                if st.button(_t("保存定稿", "Save definition"),
                              key=f"hcd_btn_tpl_save_{sel_sid}",
                              disabled=new_text == current_text or not new_text.strip(),
                              type="primary"):
-                    # 溯源：模板版本 + 槽版本 + 编码指纹（可回答「哪版模板生成」）
                     schema_ver = (hcd_template.latest_hcd_schema_revision(
                         cluster_id) or {}).get("version", 0)
                     slots_ver = (slots_rev or {}).get("version", 0) if slots_rev else 0
@@ -3100,37 +3103,37 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                                   f"{rev_note_input or ''}").strip()
                     try:
                         result = hcd_template.save_hcd_revision(
-                            sel_sid, new_text, me,
-                            note=provenance,
-                            sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
-                    except PermissionError as e:  # 数据层闸兜底
-                        st.error(f"⛔ {e}")
-                        return
-                    if result.get("ok"):
-                        ui_kit.flash(_t("修订已保存（v{v}）。",
-                                        ).format(v=result.get("version")))
-                        st.rerun()
-                    else:
-                        st.error(_t("修订未保存：") + str(result.get("reason")))
-            with sv2:
-                if st.button(_t("↩️ 一键恢复引擎草稿", "↩️ Restore draft"),
-                             key=f"hcd_btn_tpl_restore_{sel_sid}",
-                             disabled=(not rev or
-                                       current_text == tpl["template_text"])):
-                    try:
-                        result = hcd_template.save_hcd_revision(
-                            sel_sid, tpl["template_text"], me,
-                            note=_t("一键恢复引擎草稿", "restored engine draft"),
+                            sel_sid, new_text, me, note=provenance,
                             sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
                     except PermissionError as e:
                         st.error(f"⛔ {e}")
                         return
                     if result.get("ok"):
-                        ui_kit.flash(_t("已恢复引擎草稿（v{v}）。").format(
+                        ui_kit.flash(_t("释义定稿已保存（v{v}）。").format(
+                            v=result.get("version")))
+                        st.rerun()
+                    else:
+                        st.error(_t("未保存：") + str(result.get("reason")))
+            with sv2:
+                if st.button(_t("↩️ 一键恢复引擎初稿", "↩️ Restore engine draft"),
+                             key=f"hcd_btn_tpl_restore_{sel_sid}",
+                             disabled=(not rev or current_text == generated_text)):
+                    try:
+                        result = hcd_template.save_hcd_revision(
+                            sel_sid, generated_text or tpl["template_text"], me,
+                            note=_t("一键恢复引擎初稿", "restored engine draft"),
+                            sense_ref=f"{sense_row['verb']}-S{sense_row['sense_index']}")
+                    except PermissionError as e:
+                        st.error(f"⛔ {e}")
+                        return
+                    if result.get("ok"):
+                        ui_kit.flash(_t("已恢复引擎初稿（v{v}）。").format(
                             v=result.get("version")))
                         st.rerun()
                     else:
                         st.error(_t("恢复未保存：") + str(result.get("reason")))
+        else:
+            st.markdown(f"**{current_text}**")
 
     # 基线对照（需求步骤 5：修订版本留痕，和基线输出对照）
     if rev:
