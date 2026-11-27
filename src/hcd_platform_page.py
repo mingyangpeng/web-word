@@ -2301,7 +2301,7 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                     sense_by_id[int(m["sense_id"])] = srow
             ctx = hcd_typicality.member_context(
                 cl, vector_by_sense, sense_by_id, notes)
-            feature_meta = hcd_template.hcd_feature_meta()
+            feature_meta = _feature_meta_cached()
             cluster_meta = {
                 "cluster_id": cl.get("cluster_id"),
                 "cluster_no": cl["cluster_no"],
@@ -2709,6 +2709,12 @@ _HCD_TIER_LABELS = {"prototype": "原型", "typical": "次典型",
                     "periphery": "边缘"}
 
 
+@st.cache_data(show_spinner=False)
+def _feature_meta_cached() -> Dict[str, Dict[str, Any]]:
+    """feature_meta 缓存（batch113：⑤/④ 每次 rerun 都重建，纯函数缓存掉）。"""
+    return hcd_template.hcd_feature_meta()
+
+
 def _matrix_fingerprint(matrix: Dict[str, Any]) -> str:
     """编码矩阵指纹（成员 id + 特征值序列 sha256；母图式缓存键）。"""
     payload = [[m["sense_id"], sorted((m["features"] or {}).items())]
@@ -2778,7 +2784,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
         st.warning(_t("该簇成员缺编码向量（数据异常）。"))
         return
 
-    feature_meta = hcd_template.hcd_feature_meta()
+    feature_meta = _feature_meta_cached()
     cluster_key = f"{run_id}_{sel_no}_{_matrix_fingerprint(matrix)}"
     cluster_meta = {
         "cluster_id": cluster["cluster_id"],
@@ -2828,7 +2834,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     if bool(_REVISE_ROLES & roles):
         with st.expander(_t("✒️ 共享母图式自定义 / ↩️ 一键恢复",
                             "✒️ Revise schema / ↩️ Restore draft"),
-                         expanded=False, on_change="rerun"):
+                         expanded=False):
             st.caption(_t(
                 "修改文字保存即版本留痕；「一键恢复」把引擎草稿存为新版本，"
                 "历史可回看（全程留档）。",
@@ -2884,7 +2890,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     if schema_history:
         with st.expander(_t(f"母图式修订历史（{len(schema_history)}）",
                             "Schema revision history"),
-                         expanded=False, on_change="rerun"):
+                         expanded=False):
             st.dataframe(pd.DataFrame([{
                 "版本": f"v{r['version']}", "时间": r.get("created_at"),
                 "修订人": r.get("edited_by_name") or r.get("edited_by"),
@@ -2928,7 +2934,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     # 基线对照（需求步骤 5：修订版本留痕，和基线输出对照）
     if rev:
         with st.expander(_t("⚖️ 基线对照：引擎草稿 vs 人工定稿",
-                            "⚖️ Baseline vs revised"), expanded=False, on_change="rerun"):
+                            "⚖️ Baseline vs revised"), expanded=False):
             base_col, final_col = st.columns(2)
             with base_col:
                 st.markdown(f"**{_t('基线（引擎草稿）', 'Baseline (engine draft)')}**")
@@ -2938,7 +2944,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                 st.markdown((rev or {}).get("revision_text") or "")
 
     with st.expander(_t("四维模板结构", "Four-dimension structure"),
-                     expanded=False, on_change="rerun"):
+                     expanded=False):
         st.markdown(f"**{_t('图式维度', 'Schema')}**："
                     f"{(tpl['图式维度'] or {}).get('name') or '—'}")
         st.dataframe(pd.DataFrame(tpl["语义参数维度"]),
@@ -2953,7 +2959,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     if bool(_REVISE_ROLES & roles):
         with st.expander(_t("✒️ 自定义修改 / ↩️ 一键恢复（版本留痕）",
                             "✒️ Revise / ↩️ Restore draft (versioned)"),
-                         expanded=False, on_change="rerun"):
+                         expanded=False):
             # key 带当前文字指纹：保存修订/一键恢复后 current_text 变化 →
             # key 随之变化，Streamlit 不再用 session_state 旧值覆盖 value，
             # 编辑框即时跟随展示区（切换义位、恢复草稿都正确）
@@ -3007,7 +3013,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     history = hcd_template.list_hcd_revisions(sel_sid)
     if history:
         with st.expander(_t(f"修订历史（{len(history)}）", "Revision history"),
-                          expanded=False, on_change="rerun"):
+                          expanded=False):
             st.dataframe(pd.DataFrame([{
                 "版本": f"v{r['version']}", "时间": r.get("created_at"),
                 "修订人": r.get("edited_by_name") or r.get("edited_by"),
@@ -3138,7 +3144,7 @@ def _replication_bundle_rows(coder_id: int, sig: str) -> Dict[str, Any]:
     if run_full and matrix_full and matrix_full["ok"]:
         vector_by_sense = {m["sense_id"]: m["features"]
                            for m in matrix_full["members"]}
-        feature_meta = hcd_template.hcd_feature_meta()
+        feature_meta = _feature_meta_cached()
         template_rows = []
         for c in run_full.get("clusters", []):
             if not c["locked"]:
