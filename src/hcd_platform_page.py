@@ -2931,35 +2931,12 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
         v=(rev or {}).get("version")) if rev else _t("（引擎参考草稿，未修订）",
                                                      "(engine draft)")
     st.caption(f"{rev_note}　·　OALD10 对照：{sense_row.get('definition') or '—'}")
-    # 基线对照（需求步骤 5：修订版本留痕，和基线输出对照）
-    if rev:
-        with st.expander(_t("⚖️ 基线对照：引擎草稿 vs 人工定稿",
-                            "⚖️ Baseline vs revised"), expanded=False):
-            base_col, final_col = st.columns(2)
-            with base_col:
-                st.markdown(f"**{_t('基线（引擎草稿）', 'Baseline (engine draft)')}**")
-                st.markdown(tpl["template_text"])
-            with final_col:
-                st.markdown(f"**{_t('定稿（人工修订 v%s）' % rev['version'], 'Final')}**")
-                st.markdown((rev or {}).get("revision_text") or "")
-
-    with st.expander(_t("四维模板结构", "Four-dimension structure"),
-                     expanded=False):
-        st.markdown(f"**{_t('图式维度', 'Schema')}**："
-                    f"{(tpl['图式维度'] or {}).get('name') or '—'}")
-        st.dataframe(pd.DataFrame(tpl["语义参数维度"]),
-                     width='stretch', hide_index=True)
-        st.caption(_t("句法维度（A1/A2 仅核验，不进聚类）："
-                      f"{tpl['句法维度']['transitivity']}"))
-        st.caption(_t("OALD10 词典原文（拆语法码）：",
-                      "OALD10 original: ") + str(tpl["oald"].get("definition")))
-
     # 闸与 template_revision_db.CAN_REVISE_ROLES 对齐（sys_admin 不在数据层
     # 允许集——页面放行会让其保存必抛 PermissionError 崩页，P1-6）
     if bool(_REVISE_ROLES & roles):
         with st.expander(_t("✒️ 自定义修改 / ↩️ 一键恢复（版本留痕）",
                             "✒️ Revise / ↩️ Restore draft (versioned)"),
-                         expanded=False):
+                         expanded=True):
             # key 带当前文字指纹：保存修订/一键恢复后 current_text 变化 →
             # key 随之变化，Streamlit 不再用 session_state 旧值覆盖 value，
             # 编辑框即时跟随展示区（切换义位、恢复草稿都正确）
@@ -3010,6 +2987,30 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                         st.rerun()
                     else:
                         st.error(_t("恢复未保存：") + str(result.get("reason")))
+
+    # 基线对照（需求步骤 5：修订版本留痕，和基线输出对照）
+    if rev:
+        with st.expander(_t("⚖️ 基线对照：引擎草稿 vs 人工定稿",
+                            "⚖️ Baseline vs revised"), expanded=False):
+            base_col, final_col = st.columns(2)
+            with base_col:
+                st.markdown(f"**{_t('基线（引擎草稿）', 'Baseline (engine draft)')}**")
+                st.markdown(tpl["template_text"])
+            with final_col:
+                st.markdown(f"**{_t('定稿（人工修订 v%s）' % rev['version'], 'Final')}**")
+                st.markdown((rev or {}).get("revision_text") or "")
+
+    with st.expander(_t("四维模板结构", "Four-dimension structure"),
+                     expanded=False):
+        st.markdown(f"**{_t('图式维度', 'Schema')}**："
+                    f"{(tpl['图式维度'] or {}).get('name') or '—'}")
+        st.dataframe(pd.DataFrame(tpl["语义参数维度"]),
+                     width='stretch', hide_index=True)
+        st.caption(_t("句法维度（A1/A2 仅核验，不进聚类）："
+                      f"{tpl['句法维度']['transitivity']}"))
+        st.caption(_t("OALD10 词典原文（拆语法码）：",
+                      "OALD10 original: ") + str(tpl["oald"].get("definition")))
+
     history = hcd_template.list_hcd_revisions(sel_sid)
     if history:
         with st.expander(_t(f"修订历史（{len(history)}）", "Revision history"),
