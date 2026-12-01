@@ -9,7 +9,7 @@
    → 「② 语义特征标注」工作台双人编码（hcd_feature_codings 按 coder 维度存）
    → 「③ 信度核验」抽样批次 + Krippendorff's α（复用 src/reliability.compute_alpha）
    → 「④ 聚类与图谱」Gower + 层次聚类/谱系树/MDS（src/hcd_cluster.py 消费本模块
-     的编码矩阵，计算链复用 cluster_analysis 纯函数）→ 「⑥ 图式与释义模板」
+     的编码矩阵，计算链复用 cluster_analysis 纯函数）→ 「⑤ 图式与释义模板」
      （src/hcd_template.py，复用 template_engine 纯函数与修订表）。
 
 与既有 cs_*（category study，d1 跑范畴）的关系：**刻意分表**。d2 编码手册与
@@ -738,7 +738,7 @@ def get_senses_by_ids(ids: List[int]) -> List[Dict[str, Any]]:
 # 演示数据（batch68：预编码链路演示——d1「程序预编码」同款先例）
 # ============================================
 # 演示编码按 Levin 类别确定性生成（crc32 哈希 → 同类同簇），**非研究数据**：
-# 只为让 ③信度/④聚类/⑥模板/⑦导出 在人工编码完成前可全链演示与验收；
+# 只为让 ③信度/④聚类/⑤模板/⑦导出 在人工编码完成前可全链演示与验收；
 # 一键可清除（clear_demo_data），与真实编码互不混淆（coder_id=-1/-2）。
 
 DEMO_CODER_ID = -1      # 演示主标注者
