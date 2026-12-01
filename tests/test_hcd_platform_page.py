@@ -22,11 +22,14 @@ batch91 追加：甄别状态补「未处理」（尚未人工处理确认）—
 batch91 追加：② 清单当前视图导出纯件锚（_checklist_export_rows /
 _checklist_export_xlsx）；清单 radio 计数改 format_func 展示层、编辑器
 key 绑视图档位（渲染级，冒烟覆盖不落库）。
+batch119 追加：七步 tab ⑤/⑥ 对调（⑤ 语义检索、可视化与语料证据模块 /
+⑥ 图式与释义模板）的标签顺序与渲染映射锚，AppTest 冒烟加真实 tab 标签断言。
 """
 
 import io
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -60,6 +63,26 @@ class TestTabIndexFromQuery:
     def test_clamp_out_of_range(self):
         assert hcd_platform_page._tab_index_from_query("99", 7) == 6
         assert hcd_platform_page._tab_index_from_query("-3", 7) == 0
+
+
+class TestHcdTabOrder:
+    """batch119：⑤/⑥ 模块对调（语义检索前移、模板顺延）的纯逻辑锚。"""
+
+    def test_label_order_swapped(self):
+        labels = hcd_platform_page._hcd_tab_labels()
+        assert len(labels) == 7
+        assert "⑤ 语义检索、可视化与语料证据模块" in labels[4]
+        assert "⑥ 图式与释义模板" in labels[5]
+        assert "图式与释义模板" not in labels[4]
+        assert "辅助模块" not in labels[4]
+
+    def test_render_dispatch_swapped(self):
+        # 渲染映射也要对调（仅改标签不算完成）：tabs[4]=辅助、tabs[5]=模板
+        src = Path(hcd_platform_page.__file__).read_text(encoding="utf-8")
+        block = src[src.index("    with tabs[4]:"):src.index("    with tabs[6]:")]
+        tab4, tab5 = block.split("    with tabs[5]:", 1)
+        assert "_render_tab_auxiliary()" in tab4
+        assert "_render_tab_templates(me, roles)" in tab5
 
 
 class TestGate:
@@ -192,6 +215,11 @@ class TestTab2RenderSmoke:
             at.session_state["page"] = "hcd"
             at.run()
             assert not at.exception, at.exception
+            # batch119：真实渲染出的七 tab 顺序锚（⑤ 辅助证据 / ⑥ 模板）
+            tab_labels = [str(t.label) for t in at.tabs]
+            assert len(tab_labels) == 7
+            assert "⑤ 语义检索、可视化与语料证据模块" in tab_labels[4]
+            assert "⑥ 图式与释义模板" in tab_labels[5]
             # ② 清单筛选 radio（batch84 ①；batch91 改固定选项 + format_func
             # 计数——value 不再嵌计数，选中视图不随编码保存/清除被重置）与
             # 三态范围 radio（batch84 ②）随脚本执行渲染（AppTest 无

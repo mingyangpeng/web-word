@@ -12,12 +12,14 @@
      达标后导出最终语义特征矩阵。
   ④ 聚类与图谱 —— 步骤 4 已实装（batch64）：Gower+UPGMA 谱系树交互切割
      （k=5 探索性）→ medoid 三分位原型/次典型/边缘 → MDS 义位图谱 →
-     G3 分立复核 merge/split/keep → 簇锁定（α 达标硬闸，锁定簇流入⑤）。
-  ⑤ 图式与释义模板 —— 步骤 5 已实装（batch65）：母图式提炼 + 四维模板 +
+     G3 分立复核 merge/split/keep → 簇锁定（α 达标硬闸，锁定簇流入⑥）。
+  ⑤ 语义检索、可视化与语料证据模块（原辅助模块 / 需求步骤 6）—— 口径说明卡
+     + 以句搜义/知识图谱/语料数据集四页跳转 + 词目层语料证据，只作辅助核验，
+     不进主建模链路产出。
+  ⑥ 图式与释义模板 —— 步骤 5 已实装（batch65）：母图式提炼 + 范畴化模板 +
      人工修订留痕（template_revisions 复用，零新表），只消费已锁定簇。
   ⑦ 复现材料导出 —— 步骤 7 已实装（batch65）：甄别清单/标注表/α 报告/
      聚类输出/Gower 矩阵/子簇典型性/模板样例七件套（reviewer+）。
-  ⑥ 辅助模块 —— 步骤 6 已实装（batch64）：口径说明卡 + 平台内跳转。
 
 权限口径（页面可见 = NEW_ROLES 登录可见；页内纵深防御）：
   导入 sys_admin/dict_admin；甄别判定 editor+；特征编码 annotator+
@@ -38,7 +40,7 @@ import streamlit as st
 
 from src import (hcd_ai, hcd_cluster, hcd_db, hcd_template,
                  hcd_typicality, ui_kit)
-from src.mysql_db import (get_corpus_schema_evidence,  # ⑥ 语料证据只读小段
+from src.mysql_db import (get_corpus_schema_evidence,  # 语料证据只读小段（辅助模块）
                           get_corpus_schema_scores, get_corpus_word_stats)
 from src.cluster_analysis import (  # 纯渲染件复用（其 cs 取数不进 hcd 链路）
     RECUT_K_MAX,
@@ -194,6 +196,20 @@ def _tab_index_from_query(value: Any, n_tabs: int) -> int:
         return 0
 
 
+def _hcd_tab_labels() -> list:
+    """七步页签标签（batch119：⑤/⑥ 对调后的单一事实源，供回归锚点）。"""
+    return [
+        _t("① 义位导入与甄别", "① Sense Import & Screening"),
+        _t("② 语义特征标注", "② Feature Coding"),
+        _t("③ 信度核验", "③ Reliability Check"),
+        _t("④ 聚类与图谱", "④ Clustering & Graphs"),
+        _t("⑤ 语义检索、可视化与语料证据模块",
+           "⑤ Semantic Search, Visualization & Corpus Evidence"),
+        _t("⑥ 图式与释义模板", "⑥ Schemas & Templates"),
+        _t("⑦ 复现材料导出", "⑦ Replication Export"),
+    ]
+
+
 def render_hcd_platform_page() -> None:
     """页面入口：登录门 → 页头（logo + 标题）→ 七步 tab。"""
     me = _current_user()
@@ -218,24 +234,16 @@ def render_hcd_platform_page() -> None:
     # 关）：刷新按索引取当前语言标签落回原页签；换语言后旧标签失配由
     # default（同一索引）兜回。切换即 rerun（各页签内容本就每轮全量渲染，
     # 只多一次往返）。
-    _hcd_tab_labels = [
-        _t("① 义位导入与甄别", "① Sense Import & Screening"),
-        _t("② 语义特征标注", "② Feature Coding"),
-        _t("③ 信度核验", "③ Reliability Check"),
-        _t("④ 聚类与图谱", "④ Clustering & Graphs"),
-        _t("⑤ 图式与释义模板", "⑤ Schemas & Templates"),
-        _t("⑥ 辅助模块", "⑥ Auxiliary Modules"),
-        _t("⑦ 复现材料导出", "⑦ Replication Export"),
-    ]
+    _labels = _hcd_tab_labels()
     _default_tab = _tab_index_from_query(
-        st.query_params.get("hcd_tab", 0), len(_hcd_tab_labels))
-    tabs = st.tabs(_hcd_tab_labels, key="hcd_tab",
-                   default=_hcd_tab_labels[_default_tab],
+        st.query_params.get("hcd_tab", 0), len(_labels))
+    tabs = st.tabs(_labels, key="hcd_tab",
+                   default=_labels[_default_tab],
                    on_change="rerun")
     try:
         _cur_label = st.session_state.get("hcd_tab")
-        if _cur_label in _hcd_tab_labels:
-            _cur_idx = _hcd_tab_labels.index(_cur_label)
+        if _cur_label in _labels:
+            _cur_idx = _labels.index(_cur_label)
             if str(_cur_idx) != st.query_params.get("hcd_tab"):
                 st.query_params["hcd_tab"] = str(_cur_idx)
     except Exception:  # noqa: BLE001 —— 地址栏同步失败不影响功能
@@ -249,9 +257,9 @@ def render_hcd_platform_page() -> None:
     with tabs[3]:
         _render_tab_clustering(me, roles)
     with tabs[4]:
-        _render_tab_templates(me, roles)
-    with tabs[5]:
         _render_tab_auxiliary()
+    with tabs[5]:
+        _render_tab_templates(me, roles)
     with tabs[6]:
         _render_tab_replication(me, roles)
 
@@ -1640,7 +1648,7 @@ def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
                             coder_id=hcd_db.DEMO_CODER_ID)
                     # batch75 H7：锁定闸与手动路径同一契约（set_hcd_cluster_locked
                     # docstring「页面层先校验 batch_has_passed」）——演示 α 不达标
-                    # 只生成运行不锁定（⑤ 只消费 locked 标志，绕闸即 G3 失守）
+                    # 只生成运行不锁定（⑥ 只消费 locked 标志，绕闸即 G3 失守）
                     if run_id and (alpha or {}).get("passed"):
                         for c in (hcd_cluster.get_hcd_cluster_run(
                                 run_id) or {}).get("clusters", []):
@@ -1653,7 +1661,7 @@ def _render_tab_reliability(me: Dict[str, Any], roles: set) -> None:
                                 "alpha below gate — clusters not locked")
                     ui_kit.flash(_t(
                         "演示数据就绪：编码 {seeded} 条 ×2 套，批次 #{bid}（α={ov}），"
-                        "聚类运行 {rid}（{locked}）——④⑤⑦ 现已可全链查看。",
+                        "聚类运行 {rid}（{locked}）——④⑥⑦ 现已可全链查看。",
                         "Demo data ready.").format(
                             seeded=seeded["seeded"], bid=batch_id,
                             ov=alpha.get("overall_alpha"),
@@ -2402,9 +2410,9 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                 tpl_rows = hcd_typicality.template_instance_rows(
                     ctx, schema, feature_meta)
                 st.caption(_t(
-                    "引擎只给确定性参考草稿，定稿须人工裁定（版本留痕在「⑤ 图式"
+                    "引擎只给参考草稿，定稿须研究者裁定（版本留痕在「⑥ 图式"
                     "与释义模板」保存）。此处导出全体成员的槽位实例化结果。",
-                    "Deterministic drafts; editors finalize in tab ⑤."))
+                    "Engine drafts only; researchers finalize in tab ⑥."))
                 st.dataframe(pd.DataFrame([{
                     "词目": r["词目"], "层级": r["层级"],
                     "槽位取值": r["槽位取值"],
@@ -2542,7 +2550,7 @@ def _render_hcd_division(me: Dict[str, Any], roles: set) -> None:
             "——merge/split 调整不受限。",
             "Lock gate closed: a passed α batch is required."))
     locked_cnt = hcd_cluster.count_locked_clusters(int(run_id))
-    st.caption(_t("已锁定 {n}/{m} 簇——锁定簇流入「⑤ 图式与释义模板」。",
+    st.caption(_t("已锁定 {n}/{m} 簇——锁定簇流入「⑥ 图式与释义模板」。",
                   "{n}/{m} clusters locked.").format(
                       n=locked_cnt, m=len(clusters)))
 
@@ -2626,16 +2634,17 @@ def _render_hcd_division(me: Dict[str, Any], roles: set) -> None:
 
 
 # ============================================
-# ⑥ 辅助模块（步骤 6：演示面 + 跳转，不做主流程产出）
+# ⑤ 语义检索、可视化与语料证据模块（原辅助模块 / 需求步骤 6：演示面 + 跳转，不做主流程产出）
 # ============================================
 
 def _render_tab_auxiliary() -> None:
-    """步骤 6 配套辅助模块：口径说明 + 平台内跳转（全部为独立页面）。"""
+    """需求步骤 6 的辅助模块（batch119 起挂 ⑤）：口径说明 + 平台内跳转。"""
     st.info(_t(
-        "辅助模块用于核验与论文截图演示，**不作为主建模链路的产出**：语料是"
+        "本模块用于核验与论文截图演示，**不作为主建模链路的产出**：语料是"
         "词目层数据（Word Sketch 不分词义），只作为义位图式判定的辅助证据，"
         "最终图式以人工标注为准。",
-        "Auxiliary modules are for demonstration only (lemma-level corpus "
+        "Semantic search, visualization and corpus evidence are for demonstration "
+        "only (lemma-level corpus "
         "data; final schemas are human-annotated)."))
     cards = [
         ("search", "🔍 搜索释义", "输入动词查看四要素结构化分解释义、词簇图、例句"),
@@ -2702,7 +2711,7 @@ def _render_tab_auxiliary() -> None:
 
 
 # ============================================
-# ⑤ 图式与释义模板（步骤 5：母图式提炼 + 槽位实例化 + 人工修订留痕）
+# ⑥ 图式与释义模板（需求步骤 5：母图式提炼 + 槽位实例化 + 人工修订留痕；batch119 起挂 ⑥）
 # ============================================
 
 _HCD_TIER_LABELS = {"prototype": "原型", "typical": "次典型",
@@ -2711,7 +2720,7 @@ _HCD_TIER_LABELS = {"prototype": "原型", "typical": "次典型",
 
 @st.cache_data(show_spinner=False)
 def _feature_meta_cached() -> Dict[str, Dict[str, Any]]:
-    """feature_meta 缓存（batch113：⑤/④ 每次 rerun 都重建，纯函数缓存掉）。"""
+    """feature_meta 缓存（batch113：④/⑥/⑦ 每次 rerun 都重建，纯函数缓存掉）。"""
     return hcd_template.hcd_feature_meta()
 
 
@@ -2743,7 +2752,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
             "💡 想先看完整链路效果？「③ 信度核验」页有「🎬 生成演示数据」一键"
             "预编码演示（可清除）。"))
         return
-    # 排序：有锁定簇的运行排前（⑤ 只消费锁定簇——默认落用户可直接用的
+    # 排序：有锁定簇的运行排前（⑥ 只消费锁定簇——默认落用户可直接用的
     # 运行，而非「锁定闸」空态；同组内新 id 在前）
     locked_cnt = {r["id"]: hcd_cluster.count_locked_clusters(int(r["id"]))
                   for r in runs}
