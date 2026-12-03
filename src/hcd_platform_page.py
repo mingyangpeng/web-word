@@ -3202,6 +3202,20 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                 "Active sub-scheme #{rid}: lock subclusters in tab ④ first.",
             ).format(rid=sub_scheme["id"],
                      n=sub_scheme.get("n_clusters") or 0))
+    else:
+        # batch123：方案存在但未设生效时给出可见提示（此前完全静默——
+        # 用户保存细分后回 ⑥ 找不到子簇入口的排查教训）
+        schemes = hcd_cluster.list_hcd_subcluster_runs(
+            int(run_id), int(cluster["cluster_id"]))
+        if schemes:
+            st.info(_t(
+                "该簇已有 {n} 个细分方案（{vers}）但均未设为生效——到「④ "
+                "🧩 大类细分 → 已保存细分方案」点「设为生效方案」后，此处"
+                "才会出现工作单元（子簇）选择。",
+                "{n} sub-scheme(s) exist but none is active — set one "
+                "active in tab ④.",
+            ).format(n=len(schemes), vers="、".join(
+                f"#{r['id']} {r['version']}" for r in schemes[:3])))
     sub_cluster: Optional[Dict[str, Any]] = None
     if sub_units:
         def _unit_label(oid: Optional[int]) -> str:
