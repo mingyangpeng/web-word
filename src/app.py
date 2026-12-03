@@ -4,6 +4,8 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import streamlit as st
+from src.st_compat import apply as _apply_st_compat  # noqa: E402 —— batch122
+_apply_st_compat()  # 先于一切页面渲染：expander/tabs/iframe 在旧版 Streamlit 的入口降级
 import pandas as pd
 import json
 import datetime
