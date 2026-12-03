@@ -253,3 +253,59 @@ class TestSlotsAndInstantiation:
         # 未提供的槽原样保留，不猜
         out2 = hcd_template.instantiate_sentence(payload, {"Medium": "by car"})
         assert "[boundedness]" in out2
+
+
+class TestSubClusterRevisionKeys:
+    """batch121：子簇级修订键（hcd_schema_sub / hcd_slots_sub 命名空间）。
+
+    子簇存于 hcd_subclusters，自增 id 与 hcd_clusters **独立两套、数值必
+    撞**——隔离哨兵：同数字 id 在父簇（hcd_schema/hcd_slots）与子簇
+    （*_sub）命名空间互不可见；同一 template_revisions 表承载两层账本。
+    """
+
+    def test_schema_sub_isolation_and_roundtrip(self, template_sandbox):
+        admin = verify_login_full(_DEFAULT_ADMIN_USERNAME,
+                                  _DEFAULT_ADMIN_PASSWORD)
+        if admin is None:
+            pytest.skip("内置管理员不可用（口令已改）")
+        SUB_ID = 101  # 有意与父簇 id 空间数值重叠（撞车哨兵）
+        assert hcd_template.latest_hcd_sub_schema_revision(SUB_ID) is None
+        assert hcd_template.is_hcd_sub_schema_defined(SUB_ID) is False
+        res = hcd_template.save_hcd_sub_schema_revision(
+            SUB_ID, "【图式：有界自移图式】（子簇定稿）", admin,
+            note="子簇定稿", sense_ref="subrun#9/簇1.1")
+        assert res.get("ok")
+        latest = hcd_template.latest_hcd_sub_schema_revision(SUB_ID)
+        assert latest and "子簇定稿" in latest["revision_text"]
+        assert latest["sense_ref"] == "subrun#9/簇1.1"
+        assert hcd_template.is_hcd_sub_schema_defined(SUB_ID) is True
+        # 占位文本 = 未定稿（口径同父簇）
+        assert hcd_template.save_hcd_sub_schema_revision(
+            SUB_ID, hcd_template.SCHEMA_UNDEFINED_TEXT, admin,
+            note="恢复未定稿").get("ok")
+        assert hcd_template.is_hcd_sub_schema_defined(SUB_ID) is False
+        assert len(hcd_template.list_hcd_sub_schema_revisions(SUB_ID)) == 2
+        # 父簇命名空间（hcd_schema，同数字 id）零泄漏
+        assert hcd_template.latest_hcd_schema_revision(SUB_ID) is None
+        assert hcd_template.list_hcd_schema_revisions(SUB_ID) == []
+
+    def test_slots_sub_isolation_and_roundtrip(self, template_sandbox):
+        admin = verify_login_full(_DEFAULT_ADMIN_USERNAME,
+                                  _DEFAULT_ADMIN_PASSWORD)
+        if admin is None:
+            pytest.skip("内置管理员不可用（口令已改）")
+        payload = hcd_template.slots_payload([{
+            "id": "P3", "label_zh": "事件有界性", "label_en": "Boundedness",
+            "placeholder": "boundedness", "source_feature": "P5",
+            "values": "bounded=有界,unbounded=无界"}],
+            "[Figure] moves [boundedness].")
+        SUB_ID = 202
+        assert hcd_template.latest_hcd_sub_slots(SUB_ID) is None
+        res = hcd_template.save_hcd_sub_slots(SUB_ID, payload, admin,
+                                              sense_ref="subrun#9/簇1.2")
+        assert res.get("ok")
+        got = hcd_template.latest_hcd_sub_slots(SUB_ID)
+        assert got["sentence"] == "[Figure] moves [boundedness]."
+        assert got["slots"][0]["id"] == "P3"
+        assert hcd_template.latest_hcd_slots(SUB_ID) is None  # 父簇零泄漏
+        assert len(hcd_template.list_hcd_sub_slots_revisions(SUB_ID)) == 1

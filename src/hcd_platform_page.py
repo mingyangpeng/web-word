@@ -2550,6 +2550,21 @@ def _build_sub_dendro_cached(matrix: Dict[str, Any], k: int) -> Dict[str, Any]:
     return hcd_cluster.build_hcd_dendrogram(matrix, k=k)
 
 
+@st.cache_data(show_spinner=False, max_entries=8)
+def _parent_diag_cached(run_id: int, cluster_id: int) -> Dict[str, Any]:
+    """父簇异质性诊断缓存（诊断内部现算 Gower 方阵，O(n²) 不随 rerun 重复）。"""
+    return hcd_cluster.parent_cluster_diagnostics(
+        _load_sub_matrix_cached(run_id, cluster_id))
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _sub_scan_cached(run_id: int, cluster_id: int) -> List[Dict[str, Any]]:
+    """k_sub 扫描缓存（基于缓存的二阶树，逐 k recut+轮廓 O(k·n²) 不重跑）。"""
+    base = _build_sub_dendro_cached(_load_sub_matrix_cached(run_id, cluster_id),
+                                    hcd_cluster.DEFAULT_K)
+    return hcd_cluster.silhouette_scan(base)
+
+
 @st.cache_data(show_spinner=False, ttl=15, max_entries=8)
 def _active_scheme_cached(sense_ids: Tuple[int, ...]) -> Optional[Dict[str, Any]]:
     """生效细分方案匹配缓存（短 ttl：保存/切换生效后快速可见）。"""
@@ -2673,7 +2688,7 @@ def _render_tab_subclustering(me: Dict[str, Any], roles: set,
         "medoid/轮廓系数）。"))
 
     # —— ① 父簇异质性诊断（细分触发判据，advisory 不硬闸）——
-    diag = hcd_cluster.parent_cluster_diagnostics(subm)
+    diag = _parent_diag_cached(int(run_id), int(sel_id))
     if not diag:
         st.warning(_t("父簇成员不足（<2 个），无法二阶聚类。"))
         return
@@ -2720,8 +2735,7 @@ def _render_tab_subclustering(me: Dict[str, Any], roles: set,
     # —— ② k_sub 扫描诊断 ——
     st.markdown(f"<h3 style='{HEADER_H3}'>🔎 k_sub 扫描诊断</h3>",
                 unsafe_allow_html=True)
-    base_dendro = _build_sub_dendro_cached(subm, hcd_cluster.DEFAULT_K)
-    scan = hcd_cluster.silhouette_scan(base_dendro)
+    scan = _sub_scan_cached(int(run_id), int(sel_id))
     best_k: Optional[int] = None
     if scan:
         best_row = max(scan, key=lambda r: (r["mean_sil"]
@@ -3171,44 +3185,100 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                               if c["cluster_no"] == no),
                           key="hcd_tpl_cluster")
     cluster = next(c for c in locked if c["cluster_no"] == sel_no)
-    # 生效细分提示（batch120）：已启用生效子簇方案的锁定簇，释义粒度下沉
+    # 生效细分消费（batch121）：释义工作单元下沉——可选「父簇整体」或已
+    # 锁定的叶子子簇（G3 同闸：未锁定子簇不进 ⑥）
     sub_scheme = hcd_cluster.active_hcd_subcluster_run(
         int(run_id), int(cluster["cluster_id"]))
+    sub_units: List[Dict[str, Any]] = []
     if sub_scheme:
-        st.info(_t(
-            "该簇已启用生效细分方案 #{rid}（{ver}，{n} 个子簇，{lk} 个已"
-            "锁定）——释义单元建议按子簇（叶子）下沉：七步工作流可在「④ "
-            "🏆 典型性排序」切换工作粒度按子簇运行；⑥ 母图式/模板修订账本"
-            "仍以本父簇为键（子簇级修订键为后续批次）。",
-            "Active sub-scheme #{rid} on this cluster ({n} subclusters).",
-        ).format(rid=sub_scheme["id"], ver=sub_scheme["version"],
-                 n=sub_scheme.get("n_clusters") or 0,
-                 lk=sub_scheme.get("n_locked") or 0))
-    members = [m for m in cluster["members"] if int(m["sense_id"]) in vector_by_sense]
+        sub_units = [c for c in ((hcd_cluster.get_hcd_subcluster_run(
+            int(sub_scheme["id"])) or {}).get("clusters") or [])
+            if c.get("locked")]
+        if not sub_units:
+            st.info(_t(
+                "该簇已启用生效细分方案 #{rid}（{n} 个子簇）——但子簇均未"
+                "锁定（G3 闸）：先到「④ 🧩 大类细分」复核锁定子簇，再回"
+                "此处按叶子工作。",
+                "Active sub-scheme #{rid}: lock subclusters in tab ④ first.",
+            ).format(rid=sub_scheme["id"],
+                     n=sub_scheme.get("n_clusters") or 0))
+    sub_cluster: Optional[Dict[str, Any]] = None
+    if sub_units:
+        def _unit_label(oid: Optional[int]) -> str:
+            if oid is None:
+                return (f"{cluster['name']}"
+                        f"{_t('（父簇整体 · 上位母图式）', ' (parent)')}")
+            c = next(c for c in sub_units if int(c["cluster_id"]) == oid)
+            return f"{c['name']}（{_t('叶子子簇', 'leaf')}，{c['size']} 义位）🔒"
+
+        sub_sel = st.selectbox(
+            _t("工作单元（释义粒度，随细分下沉）",
+               "Working unit (definition granularity)"),
+            [None] + [int(c["cluster_id"]) for c in sub_units],
+            format_func=_unit_label,
+            key=f"hcd_tpl_unit_{cluster['cluster_id']}")  # 随父簇隔离
+        sub_cluster = next((c for c in sub_units
+                            if int(c["cluster_id"]) == sub_sel), None)
+
+    unit_row = sub_cluster or cluster
+    members = [m for m in unit_row["members"]
+               if int(m["sense_id"]) in vector_by_sense]
     if not members:
         st.warning(_t("该簇成员缺编码向量（数据异常）。"))
         return
 
     feature_meta = _feature_meta_cached()
-    cluster_key = f"{run_id}_{sel_no}_{_matrix_fingerprint(matrix)}"
+    member_vectors = [vector_by_sense[int(m["sense_id"])] for m in members]
+    if sub_cluster is not None:
+        # 叶子子簇：修订键走 hcd_schema_sub / hcd_slots_sub 命名空间
+        # （sense_id = hcd_subclusters.id，与父簇 id 空间隔离）
+        rev_id = int(sub_cluster["cluster_id"])
+        rev_key = f"s{rev_id}"
+        cluster_key = (f"sub{int(sub_scheme['id'])}_{sub_cluster['cluster_no']}"
+                       f"_{_matrix_fingerprint(matrix)}")
+        unit_label = sub_cluster["name"]
+        schema_ref = f"subrun#{int(sub_scheme['id'])}/{sub_cluster['name']}"
+        (latest_schema_rev, schema_defined_fn, list_schema_revs,
+         save_schema_rev, latest_slots_fn, list_slots_revs,
+         save_slots_fn) = (
+            hcd_template.latest_hcd_sub_schema_revision,
+            hcd_template.is_hcd_sub_schema_defined,
+            hcd_template.list_hcd_sub_schema_revisions,
+            hcd_template.save_hcd_sub_schema_revision,
+            hcd_template.latest_hcd_sub_slots,
+            hcd_template.list_hcd_sub_slots_revisions,
+            hcd_template.save_hcd_sub_slots)
+    else:
+        rev_id = int(cluster["cluster_id"])
+        rev_key = f"p{rev_id}"
+        cluster_key = f"{run_id}_{sel_no}_{_matrix_fingerprint(matrix)}"
+        unit_label = cluster["name"]
+        schema_ref = f"run#{run_id}/簇{sel_no}"
+        (latest_schema_rev, schema_defined_fn, list_schema_revs,
+         save_schema_rev, latest_slots_fn, list_slots_revs,
+         save_slots_fn) = (
+            hcd_template.latest_hcd_schema_revision,
+            hcd_template.is_hcd_schema_defined,
+            hcd_template.list_hcd_schema_revisions,
+            hcd_template.save_hcd_schema_revision,
+            hcd_template.latest_hcd_slots,
+            hcd_template.list_hcd_slots_revisions,
+            hcd_template.save_hcd_slots)
     cluster_meta = {
-        "cluster_id": cluster["cluster_id"],
-        "cluster_no": cluster["cluster_no"],
-        "cluster_name": cluster["name"],
-        "size": cluster["size"],
+        "cluster_id": rev_id,
+        "cluster_no": int(unit_row["cluster_no"]),
+        "cluster_name": unit_label,
+        "size": unit_row["size"],
         "members": [{"sense_id": int(m["sense_id"]), "lemma": m["verb"],
                      "sense_no": m["sense_index"],
                      "sense_label": m["sense_label"]} for m in members],
     }
-    member_vectors = [vector_by_sense[int(m["sense_id"])] for m in members]
     schema = _build_cluster_schema_cached(cluster_key, cluster_meta,
                                           member_vectors, feature_meta)
 
     # —— 板块 1：共享母图式（batch116 职责反转：左统计只读 / 右研究者定稿）——
-    st.markdown(f"<h3 style='{HEADER_H3}'>🧭 板块 1 · 共享母图式：{cluster['name']}</h3>",
+    st.markdown(f"<h3 style='{HEADER_H3}'>🧭 板块 1 · 共享母图式：{unit_label}</h3>",
                 unsafe_allow_html=True)
-    cluster_id = int(cluster["cluster_id"])
-    schema_ref = f"run#{run_id}/簇{sel_no}"
     sc_stat, sc_def = st.columns([1, 1])
     with sc_stat:
         st.caption(_t("引擎参考（只读，不可修改）", "Engine reference (read-only)"))
@@ -3218,8 +3288,8 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
             "纯统计：高频共现特征 + 取值分布。图式是认知构型，引擎不作概括。",
             "Statistics only; the engine does not formulate schemas."))
     with sc_def:
-        schema_rev = hcd_template.latest_hcd_schema_revision(cluster_id)
-        defined = hcd_template.is_hcd_schema_defined(cluster_id)
+        schema_rev = latest_schema_rev(rev_id)
+        defined = schema_defined_fn(rev_id)
         st.caption(_t("研究者定稿", "Researcher definition"))
         if not defined:
             st.warning(_t("尚未定稿——图式由研究者录入，引擎不代写。",
@@ -3240,21 +3310,21 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
             schema_text = st.text_area(
                 _t("图式名称 + 中英双语定义", "Schema name + bilingual definition"),
                 value=schema_current, height=130,
-                key=f"hcd_schema_text_{cluster_id}_"
+                key=f"hcd_schema_text_{rev_key}_"
                     f"{hashlib.md5(schema_current.encode()).hexdigest()[:8]}")
             schema_note = st.text_input(
                 _t("修订要点（可选）", "Revision note (optional)"),
-                key=f"hcd_schema_note_{cluster_id}")
+                key=f"hcd_schema_note_{rev_key}")
             sc1, sc2 = st.columns(2)
             with sc1:
                 if st.button(_t("保存母图式定稿", "Save schema definition"),
-                             key=f"hcd_btn_schema_save_{cluster_id}",
+                             key=f"hcd_btn_schema_save_{rev_key}",
                              disabled=(schema_text == schema_current
                                        or not schema_text.strip()),
                              type="primary"):
                     try:
-                        res = hcd_template.save_hcd_schema_revision(
-                            cluster_id, schema_text, me,
+                        res = save_schema_rev(
+                            rev_id, schema_text, me,
                             note=schema_note or None, sense_ref=schema_ref)
                     except PermissionError as e:
                         st.error(f"⛔ {e}")
@@ -3267,11 +3337,11 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                             st.error(_t("未保存：") + str(res.get("reason")))
             with sc2:
                 if st.button(_t("↩️ 恢复未定稿", "↩️ Mark undefined"),
-                             key=f"hcd_btn_schema_restore_{cluster_id}",
+                             key=f"hcd_btn_schema_restore_{rev_key}",
                              disabled=not defined):
                     try:
-                        res = hcd_template.save_hcd_schema_revision(
-                            cluster_id, hcd_template.SCHEMA_UNDEFINED_TEXT, me,
+                        res = save_schema_rev(
+                            rev_id, hcd_template.SCHEMA_UNDEFINED_TEXT, me,
                             note=_t("恢复未定稿", "marked undefined"),
                             sense_ref=schema_ref)
                     except PermissionError as e:
@@ -3283,7 +3353,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                             st.rerun()
                         else:
                             st.error(_t("恢复未保存：") + str(res.get("reason")))
-    schema_history = hcd_template.list_hcd_schema_revisions(cluster_id)
+    schema_history = list_schema_revs(rev_id)
     if schema_history:
         with st.expander(_t(f"母图式修订历史（{len(schema_history)}）",
                             "Schema revision history"), expanded=False):
@@ -3296,7 +3366,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
     # —— 板块 2：可变参数槽 + 释义句式（batch116 职责反转）——
     st.markdown(f"<h3 style='{HEADER_H3}'>🧩 板块 2 · 可变参数槽 + 释义句式</h3>",
                 unsafe_allow_html=True)
-    slots_rev = hcd_template.latest_hcd_slots(cluster_id)
+    slots_rev = latest_slots_fn(rev_id)
     slots_payload_current = slots_rev or {"slots": [], "sentence": ""}
     bs_stat, bs_def = st.columns([1, 1])
     with bs_stat:
@@ -3326,23 +3396,23 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                          "source_feature", "values"])
             edited = st.data_editor(
                 df_slots, num_rows="dynamic", width='stretch',
-                hide_index=True, key=f"hcd_slots_editor_{cluster_id}")
+                hide_index=True, key=f"hcd_slots_editor_{rev_key}")
             sentence = st.text_input(
                 _t("占位释义句式", "Placeholder sentence"),
                 value=slots_payload_current.get("sentence") or "",
-                key=f"hcd_slots_sentence_{cluster_id}")
+                key=f"hcd_slots_sentence_{rev_key}")
             sl1, sl2 = st.columns(2)
             with sl1:
                 if st.button(_t("保存槽与句式定稿", "Save slots & sentence"),
-                             key=f"hcd_btn_slots_save_{cluster_id}", type="primary"):
+                             key=f"hcd_btn_slots_save_{rev_key}", type="primary"):
                     rows = edited.to_dict("records") if hasattr(edited, "to_dict") else []
                     payload = hcd_template.slots_payload(rows, sentence)
                     if not payload["slots"] or not payload["sentence"]:
                         st.error(_t("至少填一个槽和占位句式。", "Need a slot and a sentence."))
                     else:
                         try:
-                            res = hcd_template.save_hcd_slots(
-                                cluster_id, payload, me,
+                            res = save_slots_fn(
+                                rev_id, payload, me,
                                 note=_t("研究者定稿槽与句式", "researcher-defined"),
                                 sense_ref=schema_ref)
                         except PermissionError as e:
@@ -3356,12 +3426,12 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                                 st.error(_t("未保存：") + str(res.get("reason")))
             with sl2:
                 if st.button(_t("↩️ 恢复未定稿（槽与句式）", "↩️ Mark undefined"),
-                             key=f"hcd_btn_slots_clear_{cluster_id}",
+                             key=f"hcd_btn_slots_clear_{rev_key}",
                              disabled=not slots_rev):
                     empty = hcd_template.slots_payload([], "")
                     try:
-                        res = hcd_template.save_hcd_slots(
-                            cluster_id, empty, me,
+                        res = save_slots_fn(
+                            rev_id, empty, me,
                             note=_t("恢复未定稿", "marked undefined"),
                             sense_ref=schema_ref)
                     except PermissionError as e:
@@ -3373,7 +3443,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                             st.rerun()
                         else:
                             st.error(_t("恢复未保存：") + str(res.get("reason")))
-    slots_history = hcd_template.list_hcd_slots_revisions(cluster_id)
+    slots_history = list_slots_revs(rev_id)
     if slots_history:
         with st.expander(_t(f"槽与句式修订历史（{len(slots_history)}）",
                             "Slots & sentence history"), expanded=False):
@@ -3396,7 +3466,7 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
         format_func=lambda sid: next(
             f"{m['verb']}-S{m['sense_index']} {m['sense_label']}"
             for m in members if int(m["sense_id"]) == sid),
-        key="hcd_tpl_sense")
+        key=f"hcd_tpl_sense_{rev_key}")  # 随工作单元隔离（batch121）
     sense_row = hcd_db.get_sense(sel_sid)
     if not sense_row:
         st.warning(_t("义位读取失败（数据异常）。"))
@@ -3499,8 +3569,8 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                              key=f"hcd_btn_tpl_save_{sel_sid}",
                              disabled=new_text == current_text or not new_text.strip(),
                              type="primary"):
-                    schema_ver = (hcd_template.latest_hcd_schema_revision(
-                        cluster_id) or {}).get("version", 0)
+                    schema_ver = (latest_schema_rev(rev_id)
+                                  or {}).get("version", 0)
                     slots_ver = (slots_rev or {}).get("version", 0) if slots_rev else 0
                     coding_fp = hashlib.md5(json.dumps(
                         vector, sort_keys=True, default=str).encode()).hexdigest()[:8]

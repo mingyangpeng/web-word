@@ -361,3 +361,78 @@ def instantiate_sentence(payload: Optional[Dict[str, Any]],
         text = text.replace(f"[{sid.lower()}]", str(val))
         text = text.replace(f"[{sid.upper()}]", str(val))
     return text
+
+
+# ============================================
+# 子簇级修订键（batch121：⑥ 释义粒度下沉到叶子子簇）
+# ============================================
+# 细分方案的子簇存于 hcd_subclusters（自增 id 与 hcd_clusters **独立两套
+# id 空间**，数值必撞）——沿用 template_revisions 定位三元组零新表的既定
+# 做法，但 category 加 ``_sub`` 后缀隔离命名空间：hcd_schema_sub /
+# hcd_slots_sub，sense_id = hcd_subclusters.id。父簇修订（hcd_schema /
+# hcd_slots）与之互不可见，同一 template_revisions 表承载两层账本。
+# sense_ref 建议形如 "subrun#N/簇1.1"，历史表人类可读。
+
+HCD_SCHEMA_SUB_CATEGORY = "hcd_schema_sub"
+HCD_SLOTS_SUB_CATEGORY = "hcd_slots_sub"
+
+
+def save_hcd_sub_schema_revision(subcluster_id: int, text: str, actor: Any,
+                                 note: Optional[str] = None,
+                                 sense_ref: Optional[str] = None,
+                                 ) -> Dict[str, Any]:
+    """子簇母图式人工修订（hcd_schema_sub 命名空间；版本自增留痕）。"""
+    return save_revision(HCD_SCHEMA_SUB_CATEGORY, HCD_LANGUAGE,
+                         subcluster_id, text, actor, note=note,
+                         sense_ref=sense_ref)
+
+
+def latest_hcd_sub_schema_revision(
+        subcluster_id: int) -> Optional[Dict[str, Any]]:
+    """子簇最新母图式修订（无/库降级 → None——回退引擎草稿）。"""
+    return get_latest_revision(HCD_SCHEMA_SUB_CATEGORY, HCD_LANGUAGE,
+                               subcluster_id)
+
+
+def list_hcd_sub_schema_revisions(subcluster_id: int,
+                                  limit: int = 20) -> List[Dict[str, Any]]:
+    """子簇母图式修订历史（新在前）。"""
+    return list_revisions(HCD_SCHEMA_SUB_CATEGORY, HCD_LANGUAGE,
+                          subcluster_id)[:limit]
+
+
+def is_hcd_sub_schema_defined(subcluster_id: int) -> bool:
+    """子簇是否已有研究者定稿（占位文本视为未定稿，口径同父簇）。"""
+    rev = latest_hcd_sub_schema_revision(subcluster_id)
+    return bool(rev and (rev.get("revision_text") or "").strip()
+                and rev["revision_text"].strip() != SCHEMA_UNDEFINED_TEXT)
+
+
+def save_hcd_sub_slots(subcluster_id: int, payload: Dict[str, Any],
+                       actor: Any, note: Optional[str] = None,
+                       sense_ref: Optional[str] = None) -> Dict[str, Any]:
+    """保存子簇级「可变参数槽 + 释义句式」结构化定义（版本留痕）。"""
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return save_revision(HCD_SLOTS_SUB_CATEGORY, HCD_LANGUAGE,
+                         subcluster_id, text, actor, note=note,
+                         sense_ref=sense_ref)
+
+
+def latest_hcd_sub_slots(subcluster_id: int) -> Optional[Dict[str, Any]]:
+    """子簇最新槽与句式定义（解析后 payload；无/库降级 → None）。"""
+    rev = get_latest_revision(HCD_SLOTS_SUB_CATEGORY, HCD_LANGUAGE,
+                              subcluster_id)
+    if not rev:
+        return None
+    try:
+        data = json.loads(rev.get("revision_text") or "")
+        return data if isinstance(data, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def list_hcd_sub_slots_revisions(subcluster_id: int,
+                                 limit: int = 20) -> List[Dict[str, Any]]:
+    """子簇槽与句式修订历史（新在前）。"""
+    return list_revisions(HCD_SLOTS_SUB_CATEGORY, HCD_LANGUAGE,
+                          subcluster_id)[:limit]
