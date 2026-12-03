@@ -2231,7 +2231,7 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
         return
 
     sub = st.tabs(["🌳 谱系树与切割", "🏆 典型性排序", "🕸️ 义位图谱",
-                   "🧬 分立复核与锁定", "🗂️ 运行管理"])
+                   "🧬 分立复核与锁定", "🗂️ 运行管理", "🧩 大类细分"])
 
     with sub[0]:
         k_max = max(2, min(RECUT_K_MAX, dendro["n_senses"]))
@@ -2297,6 +2297,10 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                     if c["cluster_no"] == no),
                 key="hcd_typicality_cluster")
             cl = next(c for c in ranking if c["cluster_no"] == sel_no)
+            # 生效细分消费（batch120）：父簇已启用生效子簇方案时提供工作粒度
+            # 选择——叶子子簇（簇1.1…）跑同一套七步工作流，上位视角仍看父簇
+            cl, key_prefix, unit_tag = _resolve_typicality_unit(
+                cl, f"typ_{sel_no}", f"簇{sel_no}")
             med = cl["medoid"] or {}
             vector_by_sense = {int(m["sense_id"]): m["features"]
                                for m in matrix["members"]}
@@ -2321,7 +2325,7 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                             for m in cl["members"]],
             }
             schema = _build_cluster_schema_cached(
-                f"typ_{sel_no}_{_matrix_fingerprint(matrix)}",
+                f"{key_prefix}_{_matrix_fingerprint(matrix)}",
                 cluster_meta,
                 [vector_by_sense[int(m["sense_id"])] for m in cl["members"]
                  if int(m["sense_id"]) in vector_by_sense],
@@ -2361,9 +2365,9 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                                          "A1", "A2", "A3", "双证据备注")}
                                        for r in base_rows],
                     }),
-                    file_name=f"HCD步骤1_簇{sel_no}_基础材料.xlsx",
+                    file_name=f"HCD步骤1_{unit_tag}_基础材料.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key=f"hcd_step1_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+                    key=f"hcd_step1_export_{key_prefix}_{_matrix_fingerprint(matrix)}")
                 st.caption(_t(
                     "02 表仅 16 项进聚类特征（P5+M10+C1）；A1-A3 单列在 03 表，"
                     "不参与聚类与母图式归纳。", "16 clustering codes; A1-A3 separate."))
@@ -2399,9 +2403,9 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                             "04_逐成员槽位取值": hcd_typicality.slot_member_rows(
                                 ctx, schema, feature_meta),
                         }),
-                        file_name=f"HCD步骤{step_no}_簇{sel_no}_{sname}.xlsx",
+                        file_name=f"HCD步骤{step_no}_{unit_tag}_{sname}.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        key=f"hcd_step{step_no}_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+                        key=f"hcd_step{step_no}_export_{key_prefix}_{_matrix_fingerprint(matrix)}")
 
             # ④ 两层释义模板
             with st.expander(_t("④ 两层释义模板：范畴说明 + 可实例化释义句",
@@ -2427,9 +2431,9 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                         "01_范畴总说明": tpl_rows,
                         "02_可实例化释义句": tpl_rows,
                     }),
-                    file_name=f"HCD步骤4_簇{sel_no}_两层模板.xlsx",
+                    file_name=f"HCD步骤4_{unit_tag}_两层模板.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key=f"hcd_step4_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+                    key=f"hcd_step4_export_{key_prefix}_{_matrix_fingerprint(matrix)}")
 
             # ⑤ A1-A3 句法核验
             with st.expander(_t("⑤ A1-A3 句法核验（后置，不进聚类）",
@@ -2444,9 +2448,9 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                         "00_方法与参数": method_rows,
                         "01_A1-A3逐成员": syn_rows,
                     }),
-                    file_name=f"HCD步骤5_簇{sel_no}_句法核验.xlsx",
+                    file_name=f"HCD步骤5_{unit_tag}_句法核验.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key=f"hcd_step5_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+                    key=f"hcd_step5_export_{key_prefix}_{_matrix_fingerprint(matrix)}")
 
             # ⑥ 原型梯度
             with st.expander(_t("⑥ 原型梯度标注", "⑥ Prototype gradient"),
@@ -2460,9 +2464,9 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                         "00_方法与参数": method_rows,
                         "01_原型梯度": grad_rows,
                     }),
-                    file_name=f"HCD步骤6_簇{sel_no}_原型梯度.xlsx",
+                    file_name=f"HCD步骤6_{unit_tag}_原型梯度.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key=f"hcd_step6_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+                    key=f"hcd_step6_export_{key_prefix}_{_matrix_fingerprint(matrix)}")
 
             # ⑦ OALD 对比
             with st.expander(_t("⑦ 范畴化释义 vs OALD 逐条对比",
@@ -2477,9 +2481,9 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                         "00_方法与参数": method_rows,
                         "01_逐条对比": cmp_rows,
                     }),
-                    file_name=f"HCD步骤7_簇{sel_no}_OALD对比.xlsx",
+                    file_name=f"HCD步骤7_{unit_tag}_OALD对比.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key=f"hcd_step7_export_{sel_no}_{_matrix_fingerprint(matrix)}")
+                    key=f"hcd_step7_export_{key_prefix}_{_matrix_fingerprint(matrix)}")
 
     with sub[2]:
         recut3 = hcd_cluster.recut_clusters(
@@ -2523,6 +2527,385 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                         st.rerun()
                     else:
                         st.error(_t("删除失败（数据库异常）。"))
+
+    with sub[5]:
+        _render_tab_subclustering(me, roles, matrix, passed, names,
+                                  int(coder_id) if coder_id else None)
+
+
+# ============================================
+# ④/🧩 大类细分（batch120）：二阶聚类工作台 + 生效子簇叶子消费
+# ============================================
+
+
+@st.cache_data(show_spinner=False, ttl=15, max_entries=8)
+def _load_sub_matrix_cached(run_id: int, cluster_id: int) -> Dict[str, Any]:
+    """父簇子矩阵缓存（短 ttl：分立复核 merge/split 调整后快速失效）。"""
+    return hcd_cluster.load_parent_cluster_matrix(run_id, cluster_id)
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _build_sub_dendro_cached(matrix: Dict[str, Any], k: int) -> Dict[str, Any]:
+    """二阶谱系树缓存（子矩阵 Gower 方阵不随 rerun 重算，与一阶同策略）。"""
+    return hcd_cluster.build_hcd_dendrogram(matrix, k=k)
+
+
+@st.cache_data(show_spinner=False, ttl=15, max_entries=8)
+def _active_scheme_cached(sense_ids: Tuple[int, ...]) -> Optional[Dict[str, Any]]:
+    """生效细分方案匹配缓存（短 ttl：保存/切换生效后快速可见）。"""
+    return hcd_cluster.active_subrun_for_members(list(sense_ids))
+
+
+def _resolve_typicality_unit(cl: Dict[str, Any], key_prefix: str,
+                             unit_tag: str) -> Tuple[Dict[str, Any], str, str]:
+    """典型性 tab 工作粒度解析：父簇整体 / 生效子簇叶子（batch120）。
+
+    选中簇的成员集合若精确命中某生效细分方案的父簇 → 渲染粒度选择；
+    选叶子时返回 subcluster_leaf_views 形状的子簇视图（tier 取保存时
+    快照——G3 定稿口径；medoid 按 gower_to_medoid=0 判定）。未启用细分
+    时原样返回，key_prefix/unit_tag 不变（父簇行为零变化）。
+    """
+    live_ids = tuple(sorted(int(m["sense_id"]) for m in cl["members"]))
+    scheme = _active_scheme_cached(live_ids)
+    if not scheme:
+        return cl, key_prefix, unit_tag
+    sub_full = hcd_cluster.get_hcd_subcluster_run(scheme["sub_run_id"])
+    leaf_views = hcd_cluster.subcluster_leaf_views(sub_full or {})
+    if not leaf_views:
+        return cl, key_prefix, unit_tag
+    st.info(_t(
+        "该簇已启用生效细分方案 #{rid}（{ver}，{n} 个子簇）——可选择按子簇"
+        "（叶子工作单元）运行七步工作流；上位母图式仍看「父簇整体」。",
+        "Active sub-scheme #{rid} ({ver}, {n} subclusters) — run the "
+        "7-step workflow per subcluster if preferred.",
+    ).format(rid=scheme["sub_run_id"], ver=scheme["version"],
+             n=len(leaf_views)))
+    granularity = st.radio(
+        _t("工作粒度", "Working unit"),
+        [_t("父簇整体（上位）", "Parent cluster"),
+         _t("生效子簇（叶子单元）", "Active subclusters")],
+        key="hcd_typ_granularity")
+    if granularity == _t("父簇整体（上位）", "Parent cluster"):
+        return cl, key_prefix, unit_tag
+    leaf_no = st.selectbox(
+        _t("选择子簇（叶子单元）", "Select subcluster"),
+        [v["cluster_no"] for v in leaf_views],
+        format_func=lambda no: next(v["cluster_name"] for v in leaf_views
+                                    if v["cluster_no"] == no),
+        key="hcd_typ_leaf")
+    leaf = next(v for v in leaf_views if v["cluster_no"] == leaf_no)
+    return (leaf, f"leaf_{scheme['sub_run_id']}_{leaf_no}",
+            f"簇{scheme['parent_cluster_no']}.{leaf_no}")
+
+
+def _render_tab_subclustering(me: Dict[str, Any], roles: set,
+                              matrix: Dict[str, Any], alpha_passed: bool,
+                              names: Dict[int, str],
+                              coder_id: Optional[int]) -> None:
+    """🧩 大类细分（二阶聚类）：诊断 → k_sub 扫描 → 二阶树/切割 → 典型性 →
+    局部 MDS → A1-A3 外部效度 → 保存/生效 → 子簇锁定（一阶运行零改动）。"""
+    runs = hcd_cluster.list_hcd_cluster_runs()
+    if not runs:
+        st.info(_t("尚无已保存一阶运行——先在「🌳 谱系树与切割」保存一次运行，"
+                   "再对其中异质性高的大类做二阶细分。"))
+        return
+    st.caption(_t(
+        "层级嵌套范畴化：一阶运行保持不动；选一个异质性高的父簇，在同一套 "
+        "16 码 Gower+UPGMA 框架下二次聚类得到子簇（簇1.1、簇1.2…）。细分"
+        "方案依附父簇另存（多方案共存、指定一个生效方案），锁定粒度下沉到"
+        "子簇——父簇的成员/树/图谱/快照均不被修改。"))
+    run_id = st.selectbox(
+        _t("选择一阶运行", "Select level-1 run"), [r["id"] for r in runs],
+        format_func=lambda rid: f"#{rid} "
+        f"{next((r['version'] for r in runs if r['id'] == rid), '')}",
+        key="hcd_sub_prun")
+    run = hcd_cluster.get_hcd_cluster_run(int(run_id))
+    if not run or not run.get("clusters"):
+        st.warning(_t("运行数据读取失败。"))
+        return
+    clusters = run["clusters"]
+    sub_runs_all = hcd_cluster.list_hcd_subcluster_runs(int(run_id))
+    n_schemes: Dict[int, int] = {}
+    active_of: Dict[int, int] = {}
+    for r in sub_runs_all:
+        cid = int(r["parent_cluster_id"])
+        n_schemes[cid] = n_schemes.get(cid, 0) + 1
+        if r.get("is_active"):
+            active_of[cid] = int(r["id"])
+
+    def _cl_label(cid: int) -> str:
+        c = next((c for c in clusters if c["cluster_id"] == cid), None)
+        if c is None:
+            return f"#{cid}"
+        extra = (f"，{n_schemes[cid]} 个细分方案" if cid in n_schemes else ""
+                 ) + ("，已启用生效" if cid in active_of else "")
+        return f"{c['name']}（{c['size']} 义位{extra}）"
+
+    sel_id = st.selectbox(
+        _t("选择父簇（细分对象，原簇不动）", "Select parent cluster"),
+        [c["cluster_id"] for c in clusters],
+        format_func=_cl_label, key="hcd_sub_pcluster")
+    cluster = next(c for c in clusters if c["cluster_id"] == sel_id)
+    pno = int(cluster["cluster_no"])
+
+    subm = _load_sub_matrix_cached(int(run_id), int(sel_id))
+    if not subm.get("ok"):
+        msgs = {
+            "run_not_found": "一阶运行不存在（已被删除？）。",
+            "cluster_not_found": "父簇不存在（运行内容有变？）。",
+            "no_coder": "该运行未记录编码标注者，无法重建编码矩阵。",
+            "no_members": "父簇无成员。",
+            "incomplete": "父簇成员编码不完整或已被修改——回「②」补标后重试，"
+                          "或重新保存一阶运行。",
+        }
+        st.warning(_t(msgs.get(subm.get("reason") or "",
+                               "父簇矩阵重建失败。")))
+        if (subm.get("reason") or "") == "incomplete":
+            st.caption(_t(
+                f"缺码 {subm.get('incomplete', '?')}/{subm.get('total', '?')}。",
+                f"Missing {subm.get('incomplete', '?')}/"
+                f"{subm.get('total', '?')}."))
+        return
+    st.caption(_t(
+        f"细分按标注者 {names.get(coder_id, str(coder_id))} 的编码子矩阵计算"
+        "（与一阶同一 16 码、同一固定值域 Gower——子集方阵与全局方阵对应"
+        "子阵逐位一致，两层可比；零方差常数特征只稀释距离绝对值，不改树形/"
+        "medoid/轮廓系数）。"))
+
+    # —— ① 父簇异质性诊断（细分触发判据，advisory 不硬闸）——
+    diag = hcd_cluster.parent_cluster_diagnostics(subm)
+    if not diag:
+        st.warning(_t("父簇成员不足（<2 个），无法二阶聚类。"))
+        return
+    st.markdown(f"<h3 style='{HEADER_H3}'>📐 父簇异质性诊断</h3>",
+                unsafe_allow_html=True)
+    share = diag.get("share")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(_t("规模 / 一阶占比", "Size / share"),
+              f"{diag['n']}" + (f"（{share * 100:.0f}%）" if share else ""))
+    m2.metric(_t("簇内平均 Gower", "Mean within"),
+              f"{diag['mean_within']:.4f}")
+    m3.metric(_t("直径（最大两两距离）", "Diameter"),
+              f"{diag['diameter']:.4f}")
+    m4.metric(_t("分化 / 常量特征", "Active / constant"),
+              f"{diag['n_active']}/{len(diag['constant_codes'])}")
+    st.caption(_t(
+        f"上位共性（全簇同值，不制造内部分化）：{('、'.join(diag['constant_codes']) or '—')}"
+        f"；内部分化特征（细分将由这些驱动）：{('、'.join(diag['active_codes']) or '—')}。"))
+    # 槽位爆炸证据（词典学收敛度）：整个父簇的母图式核心 vs 槽位
+    feature_meta = _feature_meta_cached()
+    schema = _build_cluster_schema_cached(
+        f"subdiag_{run_id}_{sel_id}_{_matrix_fingerprint(matrix)}",
+        {"cluster_id": cluster["cluster_id"], "cluster_no": pno,
+         "cluster_name": cluster["name"], "size": cluster["size"],
+         "members": [{"sense_id": m["sense_id"], "lemma": m["verb"],
+                      "sense_no": m["sense_no"],
+                      "sense_label": m["sense_label"]}
+                     for m in subm["members"]]},
+        [m["features"] for m in subm["members"]], feature_meta)
+    n_core = len(schema.get("core_features") or [])
+    n_slot = len(schema.get("variable_slots") or [])
+    suggest = (diag["n"] >= 40 or (share or 0) >= 0.4) and diag["n_active"] >= 1
+    if suggest or n_slot > n_core:
+        st.info(_t(
+            "细分触发信号：规模偏大且存在内部分化特征"
+            f"（母图式核心 {n_core} / 可变槽位 {n_slot}——槽位偏多说明统一"
+            "母图式趋于空洞化）。以上为参考判据，是否细分由研究者裁决。",
+            "Subdivision signals present (advisory)."))
+    else:
+        st.caption(_t(
+            "当前判据未触发强细分信号（规模/分化特征/槽位收敛度），仍可探索"
+            "性下切。"))
+
+    # —— ② k_sub 扫描诊断 ——
+    st.markdown(f"<h3 style='{HEADER_H3}'>🔎 k_sub 扫描诊断</h3>",
+                unsafe_allow_html=True)
+    base_dendro = _build_sub_dendro_cached(subm, hcd_cluster.DEFAULT_K)
+    scan = hcd_cluster.silhouette_scan(base_dendro)
+    best_k: Optional[int] = None
+    if scan:
+        best_row = max(scan, key=lambda r: (r["mean_sil"]
+                                            if r["mean_sil"] is not None else -2))
+        best_k = int(best_row["k"])
+        st.dataframe(pd.DataFrame([{
+            "k": r["k"],
+            "平均轮廓系数": r["mean_sil"],
+            "最小轮廓系数": r["min_sil"],
+            "最小子簇": r["min_size"],
+            "最大子簇占比": r["max_share"],
+            "切割高度": r["cut_height"],
+            "高度跃迁": r["height_gap"],
+            "平均可变槽位": r["avg_slots"],
+        } for r in scan]), width='stretch', hide_index=True)
+        st.caption(_t(
+            f"轮廓系数在子方阵内计算（衡量子簇间相对分离度）。参考 k={best_k}"
+            "（平均轮廓最高）。最大子簇占比接近 1 = 链式效应只剥出孤岛、"
+            "主体未拆开；平均可变槽位随 k 收敛 = 母图式更紧凑——找「统计"
+            "合理 + 模板最简」平衡点，最终 k 由研究者裁决。"))
+    else:
+        st.caption(_t("k 扫描不可用（scipy 缺失或成员过少）。"))
+
+    # —— ③ 二阶谱系树与切割 ——
+    st.markdown(f"<h3 style='{HEADER_H3}'>🌳 二阶谱系树与切割（父簇 簇{pno}）</h3>",
+                unsafe_allow_html=True)
+    n_sub = len(subm["members"])
+    k_sub_max = max(2, min(RECUT_K_MAX, n_sub))
+    k_default = min(best_k, k_sub_max) if best_k else hcd_cluster.DEFAULT_K
+    k_sub = st.slider(
+        _t("二阶切割簇数 k_sub", "Sub-cluster k"), 2, k_sub_max,
+        max(2, min(k_default, k_sub_max)), key="hcd_sub_k",
+        help=_t("fcluster(maxclust) 对父簇子树重切；默认取扫描中平均轮廓"
+                "最高的 k。层级深度限定两层（上位大类 → 基本层次子簇）。"))
+    sub_dendro = _build_sub_dendro_cached(subm, k_sub)
+    if not sub_dendro or not sub_dendro.get("linkage"):
+        st.warning(_t("二阶树构建失败（成员不足或计算异常）。"))
+        return
+    _render_hcd_dendrogram(sub_dendro)
+    recut = hcd_cluster.recut_clusters(sub_dendro, k_sub)
+    if not recut:
+        st.warning(f"k_sub={k_sub} 无法重切。")
+        return
+    ranking = hcd_cluster.compute_hcd_typicality(sub_dendro, recut)
+    st.dataframe(pd.DataFrame([{
+        "子簇": f"簇{pno}.{c['cluster_no']}",
+        "规模": c["size"],
+        "medoid": (f"{c['medoid']['verb']}-S{c['medoid']['sense_no']}"
+                   if c["medoid"] else "—"),
+        "原型/次典型/边缘": "/".join(
+            str(sum(1 for m in c["members"] if m["tier"] == t))
+            for t in ("prototype", "typical", "periphery")),
+    } for c in ranking]), width='stretch', hide_index=True)
+
+    # —— ④ 局部义位图谱（子矩阵独立 MDS：分化轴对准簇内结构）——
+    graph = hcd_cluster.build_hcd_graph(sub_dendro, recut)
+    _render_hcd_graph(graph)
+    st.caption(_t(
+        "局部 MDS 基于父簇子方阵独立重投影——前两轴自动对准簇内分化轴"
+        "（而非一阶全局轴上被压成一团），解释率如实展示。"))
+
+    # —— ⑤ A1-A3 句法外部效度交叉表（A 组从不进聚类矩阵）——
+    with st.expander(_t("🔬 A1-A3 句法外部效度交叉表（后置核验）",
+                        "🔬 A1-A3 syntax crosstab (external validity)"),
+                     expanded=False, on_change="rerun"):
+        ct = hcd_cluster.syntax_crosstab(subm, recut, pno)
+        if ct.get("rows"):
+            st.dataframe(pd.DataFrame(ct["rows"]), width='stretch',
+                         hide_index=True)
+        if ct.get("tests"):
+            st.dataframe(pd.DataFrame(ct["tests"]), width='stretch',
+                         hide_index=True)
+        st.caption(_t(
+            "子簇由语义特征切出——若在未参与聚类的 A1（终点 NP 强制）/"
+            "A2（路径须 PP）/A3（Figure 严格约束）上也分化，即为子簇结构的"
+            "外部句法效度证据。期望频数过小时 χ² 近似失真，p 值仅供参照。"))
+
+    # —— 保存（reviewer+；一阶三表零改动）——
+    if _gate(_REVIEWER_PLUS, "保存细分方案") is not None:
+        set_active = st.checkbox(
+            _t("保存并设为父簇生效细分方案", "Save & set active for parent"),
+            key="hcd_sub_save_active",
+            help=_t("生效方案供「🏆 典型性排序」的叶子工作单元与下游消费；"
+                    "同一父簇同时只有一个生效方案。"))
+        if st.button(_t("保存为细分方案", "Save sub-scheme"),
+                     key="hcd_sub_btn_save", type="primary"):
+            new_id = hcd_cluster.save_hcd_subcluster_run(
+                sub_dendro, recut, ranking,
+                parent_run_id=int(run_id), parent_cluster_id=int(sel_id),
+                parent_cluster_no=pno, created_by=int(me["id"]),
+                coder_id=subm.get("coder_id"), set_active=set_active)
+            if new_id:
+                _active_scheme_cached.clear()
+                ui_kit.flash(_t(
+                    "细分方案 #{id} 已保存（{n} 个子簇{act}）。",
+                    "Sub-scheme #{id} saved ({n} subclusters{act}).",
+                ).format(id=new_id, n=recut["n_clusters"],
+                         act="，已设为生效" if set_active else ""))
+                st.rerun()
+            else:
+                st.error(_t("保存失败（版本冲突或数据库异常）。"))
+
+    # —— 已保存方案管理：生效切换 / 子簇锁定（G3 下沉）/ 删除 ——
+    st.markdown("---")
+    st.markdown(f"<h3 style='{HEADER_H3}'>🗂️ 已保存细分方案（父簇 簇{pno}）</h3>",
+                unsafe_allow_html=True)
+    sub_runs = hcd_cluster.list_hcd_subcluster_runs(int(run_id), int(sel_id))
+    if not sub_runs:
+        st.info(_t("尚无细分方案——上方调好 k_sub 后保存。"))
+        return
+    st.dataframe(pd.DataFrame([{
+        "方案": f"#{r['id']}", "版本": r["version"],
+        "k": (r.get("params") or {}).get("k"),
+        "子簇数": r["n_clusters"], "已锁定": r["n_locked"],
+        "生效": "★" if r.get("is_active") else "", "时间": r["created_at"],
+    } for r in sub_runs]), width='stretch', hide_index=True)
+    if not (_REVIEWER_PLUS & roles):
+        st.caption(_t("生效切换 / 子簇锁定 / 删除需审校及以上角色。"))
+        return
+    mg_id = st.selectbox(
+        _t("选择方案", "Select scheme"), [r["id"] for r in sub_runs],
+        format_func=lambda rid: f"#{rid} " + next(
+            (r["version"] + ("（生效）" if r.get("is_active") else "")
+             for r in sub_runs if r["id"] == rid), ""),
+        key="hcd_sub_mgmt_run")
+    mg = next(r for r in sub_runs if r["id"] == mg_id)
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button(_t("取消生效" if mg.get("is_active") else "设为生效方案",
+                        "Deactivate" if mg.get("is_active") else "Set active"),
+                     key="hcd_sub_btn_active"):
+            if hcd_cluster.set_active_hcd_subcluster_run(
+                    int(mg_id), active=not mg.get("is_active")):
+                _active_scheme_cached.clear()
+                ui_kit.flash(_t("方案 #{id} 已{state}。").format(
+                    id=mg_id,
+                    state="设为生效" if not mg.get("is_active") else "取消生效"))
+                st.rerun()
+            else:
+                st.error(_t("生效状态写入失败（数据库异常），请重试。"))
+    with c2:
+        confirm = st.checkbox(_t("确认删除（子簇与成员一并删除，父簇不受影响）",
+                                 "Confirm deletion"),
+                              key="hcd_sub_del_confirm")
+        if st.button(_t("删除所选方案", "Delete scheme"),
+                     key="hcd_sub_btn_del", disabled=not confirm,
+                     type="primary"):
+            if hcd_cluster.delete_hcd_subcluster_run(int(mg_id)):
+                _active_scheme_cached.clear()
+                ui_kit.flash(_t("细分方案 #{id} 已删除（父簇不受影响）。"
+                                ).format(id=mg_id))
+                st.rerun()
+            else:
+                st.error(_t("删除失败（数据库异常）。"))
+    # 子簇锁定（G3 粒度下沉；α 达标硬闸与一阶同口径）
+    st.caption(_t(
+        "子簇锁定（G3）：需存在 α≥0.7 达标批次（「③」）；已细分父簇以子簇"
+        "为锁定/释义单元。", "Subcluster lock (G3) requires a passed α batch."))
+    mg_full = hcd_cluster.get_hcd_subcluster_run(int(mg_id))
+    scl = (mg_full or {}).get("clusters") or []
+    if not scl:
+        st.caption(_t("方案无子簇数据。"))
+        return
+    lk = st.selectbox(
+        _t("选择子簇", "Select subcluster"),
+        [c["cluster_id"] for c in scl],
+        format_func=lambda cid: next(
+            f"{c['name']}（{c['size']} 义位）" + ("🔒" if c["locked"] else "")
+            for c in scl if c["cluster_id"] == cid),
+        key=f"hcd_sub_lock_cluster_{mg_id}")
+    target = next(c for c in scl if c["cluster_id"] == lk)
+    lock_it = st.toggle(_t("锁定该子簇（G3 复核完成）", "Lock this subcluster"),
+                        value=bool(target["locked"]),
+                        disabled=not alpha_passed,
+                        key=f"hcd_sub_lock_{mg_id}_{lk}")
+    if lock_it != bool(target["locked"]):
+        if hcd_cluster.set_hcd_subcluster_locked(
+                int(lk), lock_it, locked_by=int(me["id"])):
+            ui_kit.flash(_t("子簇 {name} 已{state}。").format(
+                name=target["name"],
+                state="锁定" if lock_it else "解锁"))
+            st.rerun()
+        else:
+            st.error(_t("锁定状态写入失败（数据库异常），请重试。"))
 
 
 def _render_hcd_division(me: Dict[str, Any], roles: set) -> None:
@@ -2788,6 +3171,19 @@ def _render_tab_templates(me: Dict[str, Any], roles: set) -> None:
                               if c["cluster_no"] == no),
                           key="hcd_tpl_cluster")
     cluster = next(c for c in locked if c["cluster_no"] == sel_no)
+    # 生效细分提示（batch120）：已启用生效子簇方案的锁定簇，释义粒度下沉
+    sub_scheme = hcd_cluster.active_hcd_subcluster_run(
+        int(run_id), int(cluster["cluster_id"]))
+    if sub_scheme:
+        st.info(_t(
+            "该簇已启用生效细分方案 #{rid}（{ver}，{n} 个子簇，{lk} 个已"
+            "锁定）——释义单元建议按子簇（叶子）下沉：七步工作流可在「④ "
+            "🏆 典型性排序」切换工作粒度按子簇运行；⑥ 母图式/模板修订账本"
+            "仍以本父簇为键（子簇级修订键为后续批次）。",
+            "Active sub-scheme #{rid} on this cluster ({n} subclusters).",
+        ).format(rid=sub_scheme["id"], ver=sub_scheme["version"],
+                 n=sub_scheme.get("n_clusters") or 0,
+                 lk=sub_scheme.get("n_locked") or 0))
     members = [m for m in cluster["members"] if int(m["sense_id"]) in vector_by_sense]
     if not members:
         st.warning(_t("该簇成员缺编码向量（数据异常）。"))

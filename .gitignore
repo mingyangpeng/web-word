@@ -107,3 +107,6 @@ docs/research/papers/
 docs/research/notes/
 docs/research/protocols/
 .env
+
+# 本机 3307 测试实例 datadir（mysqld 数据，绝不入库）
+db_data/

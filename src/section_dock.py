@@ -377,7 +377,12 @@ def _inject(html: str, height: int = 1) -> None:
     height=1 而非 0：st.iframe 校验拒绝 0（StreamlitInvalidHeightError），
     1px 在版面上不可见。
     """
-    st.iframe(html, height=height)
+    if hasattr(st, "iframe"):  # 1.58+ 原生 API 优先
+        st.iframe(html, height=height)
+    else:  # 本机 1.50 无 st.iframe —— components.html 旧 API 兜底
+        import streamlit.components.v1 as components
+
+        components.html(html, height=height)
 
 
 def render_section_dock() -> None:

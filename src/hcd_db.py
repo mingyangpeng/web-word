@@ -17,7 +17,7 @@ d1 的特征语义不同（P5：路径构型 vs 速度；M3 介质：步行/飞�
 陆地/水/空气/其他），且 cs_sense_features 无 coder 维度、撑不起双人 IAA ——
 两套研究工具不共键不共表，与 oald_senses / word_senses 分表的既定纪律同源。
 
-表结构（9 张，register_tables 挂入 mysql_db.CREATE_TABLES_SQL；ensure 幂等自持）：
+表结构（12 张，register_tables 挂入 mysql_db.CREATE_TABLES_SQL；ensure 幂等自持）：
 
   hcd_senses           义位池：甄别结果落地（保留/剔除 + 剔除原因 + 原型/边界）
   hcd_feature_codings  编码表：sense × feature × coder 三维（双人各存一行组）
@@ -28,6 +28,10 @@ d1 的特征语义不同（P5：路径构型 vs 速度；M3 介质：步行/飞�
   hcd_cluster_runs     步骤 4 聚类运行：Gower+UPGMA 参数/版本/共表系数
   hcd_clusters         簇：序号/名称/规模 + G3 锁定闸（locked/locked_by）
   hcd_cluster_members  簇成员：tier 三分位 + 到 medoid 距离（保存时快照）
+  hcd_subcluster_runs  二阶细分方案（batch120）：依附 (parent_run_id,
+                       parent_cluster_id)，is_active 同父簇互斥取一
+  hcd_subclusters      子簇：父簇内局部序号（展示 簇{父}.{子}）+ 锁定粒度下沉
+  hcd_subcluster_members  子簇成员：tier + 到子簇 medoid 距离（保存时快照）
 
 判定口径（重要）：重导入**不覆盖**已存在义位的 status / reject_reason ——
 xlsx 是初判事实源，平台内的人工翻转判定优先于文件（导入只补元数据）。
@@ -433,6 +437,63 @@ HCD_TABLES_SQL = [
         CONSTRAINT fk_hcd_cluster_members_cluster FOREIGN KEY (cluster_id)
             REFERENCES hcd_clusters(id) ON DELETE CASCADE,
         CONSTRAINT fk_hcd_cluster_members_sense FOREIGN KEY (sense_id)
+            REFERENCES hcd_senses(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    # --- 步骤 4 二阶细分（batch120）：大类下挂子簇方案，一阶运行零改动 ---
+    # 层级只增不改：细分方案依附 (parent_run_id, parent_cluster_id)，一阶
+    # 三表（runs/clusters/members）结构与此处互不引用（子簇表只单向指向
+    # 父表），层级深度由外键拓扑硬限两层（subcluster_runs 无自引用）。
+    """CREATE TABLE IF NOT EXISTS hcd_subcluster_runs (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        parent_run_id INT NOT NULL,
+        parent_cluster_id INT NOT NULL,
+        algorithm VARCHAR(64) NOT NULL DEFAULT 'Gower+average'
+            COMMENT '与一阶同口径：Gower 相异度 + average 联接（UPGMA）',
+        params JSON NULL COMMENT '{"k": ..., "method": ..., "level": "sub", "parent_cluster_no": ...}',
+        cophenetic FLOAT NULL COMMENT '二阶树共表相关系数（子矩阵重算）',
+        n_senses INT NOT NULL DEFAULT 0 COMMENT '父簇成员数（= 细分总义位数）',
+        coder_id INT NULL COMMENT '编码矩阵来源标注者（沿用父运行）',
+        version VARCHAR(64) NOT NULL DEFAULT '细分'
+            COMMENT '细分-时间戳（next_interactive_version prefix=细分）',
+        is_active TINYINT(1) NOT NULL DEFAULT 0
+            COMMENT '父簇生效细分方案（同 (parent_run_id, parent_cluster_id) 互斥取一）',
+        created_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_hcd_subcluster_runs (parent_run_id, parent_cluster_id, version),
+        CONSTRAINT fk_hcd_subruns_prun FOREIGN KEY (parent_run_id)
+            REFERENCES hcd_cluster_runs(id) ON DELETE CASCADE,
+        CONSTRAINT fk_hcd_subruns_pcluster FOREIGN KEY (parent_cluster_id)
+            REFERENCES hcd_clusters(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_subclusters (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        run_id INT NOT NULL COMMENT '所属细分方案 hcd_subcluster_runs.id',
+        cluster_no INT NOT NULL COMMENT '父簇内局部序号 1..m（展示为 簇{父}.{此}）',
+        name VARCHAR(255) NOT NULL COMMENT '子簇名（层级编号 + medoid 摘要）',
+        size INT NOT NULL DEFAULT 0,
+        locked TINYINT(1) NOT NULL DEFAULT 0
+            COMMENT 'G3 锁定粒度下沉：已细分父簇以子簇为锁定/释义单元',
+        locked_by INT NULL,
+        locked_at DATETIME NULL,
+        note TEXT NULL COMMENT '子类类型学解读（人工填写）',
+        UNIQUE KEY uq_hcd_subclusters (run_id, cluster_no),
+        CONSTRAINT fk_hcd_subclusters_run FOREIGN KEY (run_id)
+            REFERENCES hcd_subcluster_runs(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+
+    """CREATE TABLE IF NOT EXISTS hcd_subcluster_members (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        cluster_id INT NOT NULL COMMENT '所属子簇 hcd_subclusters.id',
+        sense_id INT NOT NULL,
+        tier VARCHAR(16) NULL COMMENT 'prototype / typical / periphery（保存时快照）',
+        gower_to_medoid FLOAT NULL COMMENT '到子簇 medoid 的 Gower 距离（保存时快照）',
+        UNIQUE KEY uq_hcd_subcluster_members (cluster_id, sense_id),
+        INDEX idx_hcd_subcluster_members_sense (sense_id),
+        CONSTRAINT fk_hcd_subcluster_members_cluster FOREIGN KEY (cluster_id)
+            REFERENCES hcd_subclusters(id) ON DELETE CASCADE,
+        CONSTRAINT fk_hcd_subcluster_members_sense FOREIGN KEY (sense_id)
             REFERENCES hcd_senses(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
 
