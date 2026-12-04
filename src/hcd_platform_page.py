@@ -4202,10 +4202,11 @@ def _xlsx_download(title: str, filename: str, rows: List[Dict[str, Any]]) -> Non
 
 
 def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
-    """⑧ 范畴化释义：左图式+义位清单，右释义草稿+定稿（仿 ⑥ 双栏）。
+    """⑧ 范畴化释义：三块字段（上位范畴/共享图式/原型）+ 区别特征驱动预览。
 
-    数据来自 hcd_categories（全库 290 条：11 大范畴/17 子范畴）；
-    范畴名与图式由研究者定，机器只给统计与草稿。
+    范畴级：上位范畴（英中）+ 共享图式（英中），所有成员共用；
+    义位级：只填区别特征（英中短语），平台用「共享图式 + 区别特征」拼英文预览；
+    研究者再手动改定稿释义。原型另存 definition_ref。
     """
     from src import hcd_categories as cat
 
@@ -4213,18 +4214,15 @@ def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
     if not cats:
         st.info(_t("尚无范畴体系——请先运行 scripts/load_all_categories.py 导入。"))
         return
-
     all_members = cat.list_members()
     by_cat = {int(c["id"]): [m for m in all_members
                              if int(m["category_id"]) == int(c["id"])]
               for c in cats}
     subs = {int(c["id"]): cat.list_subcategories(int(c["id"])) for c in cats}
 
-    # ---- 顶部：大范畴指标 + 切换 ----
-    with st.expander(_t("全库范畴规模一览（11 大范畴）",
-                        "Category sizes (11 major categories)"), expanded=False):
-        metric_cols = st.columns(len(cats))
-        for col, c in zip(metric_cols, cats):
+    with st.expander(_t("全库范畴规模一览", "Category sizes"), expanded=False):
+        mc = st.columns(len(cats))
+        for col, c in zip(mc, cats):
             col.metric(str(c["name"]), len(by_cat[int(c["id"])]))
 
     cat_names = [str(c["name"]) for c in cats]
@@ -4236,108 +4234,139 @@ def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
     cat_subs = subs[cid]
     sub_map = {int(s["id"]): s for s in cat_subs}
     included = [m for m in members if m["include_in_definition"]]
-    excluded = [m for m in members if not m["include_in_definition"]]
 
-    # 子范畴筛选
+    # ============ 三块字段（范畴级）============
+    st.markdown(f"<h3 style='{HEADER_H3}'>"
+                f"{_t('范畴三块字段（共享 · 研究者定稿）', 'Category fields (shared)')}"
+                f"</h3>", unsafe_allow_html=True)
+
+    # 块1 上位范畴 + 块2 共享图式（英中）
+    with st.container(border=True):
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown(f"**① {_t('上位范畴（分类层级）', 'Superordinate category')}**")
+            genus_en = st.text_input("English", value=str(cur.get("genus_en") or ""),
+                                     key=f"hcd_cat_genus_en_{cid}")
+            genus_zh = st.text_input("中文", value=str(cur.get("genus_label") or ""),
+                                     key=f"hcd_cat_genus_zh_{cid}")
+        with c2:
+            st.markdown(f"**② {_t('本范畴共享图式（书卷框 · 骨架）', 'Shared schema')}**")
+            schema_en = st.text_area("English skeleton",
+                                     value=str(cur.get("schema_en") or ""),
+                                     height=68, key=f"hcd_cat_schema_en_{cid}")
+            schema_zh = st.text_area("中文备注",
+                                     value=str(cur.get("schema_text") or ""),
+                                     height=68, key=f"hcd_cat_schema_zh_{cid}")
+        if _CODER_PLUS & roles:
+            if st.button(_t("保存范畴三块字段（①②）", "Save category fields"),
+                         key="hcd_cat_save_cat"):
+                if cat.save_category_bilingual(cid, genus_en.strip(),
+                                               genus_zh.strip(),
+                                               schema_en.strip(), schema_zh.strip()):
+                    ui_kit.flash(_t("上位范畴与共享图式已保存。"))
+                    st.rerun()
+                else:
+                    st.caption(_t("未发生变化或保存失败。"))
+
+    # 块3 原型
+    proto_id = cur.get("prototype_sense_id")
+    proto = next((m for m in members
+                  if int(m["sense_id"]) == int(proto_id)) if proto_id else None, None)
+    with st.container(border=True):
+        st.markdown(f"**③ {_t('原型', 'Prototype')}**")
+        if proto:
+            st.caption(f"**{proto['verb']}-S{proto['sense_index']}** "
+                       f"{proto.get('sense_label') or ''}")
+            st.caption(f"**{_t('释义', 'Definition')}**："
+                       f"{proto.get('definition_ref') or proto.get('definition') or ''}")
+            st.caption(f"**{_t('区别特征', 'Distinguishing')}**："
+                       f"{proto.get('distinguishing') or ''}")
+        else:
+            st.caption(_t("未指定原型。"))
+
+    # ============ 义位级：区别特征 + 预览 + 定稿 ============
+    st.markdown(f"<h3 style='{HEADER_H3}'>"
+                f"{_t('梯度成员 · 区别特征与释义预览', 'Gradient members · features & preview')}"
+                f"</h3>", unsafe_allow_html=True)
     sub_opts = [_t("全部子范畴", "All subcategories")] + [
         str(s["name"]) for s in cat_subs]
     sel_sub = st.selectbox(_t("子范畴筛选", "Filter subcategory"), sub_opts,
-                           key="hcd_cat_sub_filter")
+                           key=f"hcd_cat_sub_filter_{cid}")
     pool = included
     if sel_sub != sub_opts[0]:
         pool = [m for m in included
                 if str((sub_map.get(int(m["subcategory_id"])) or {}).get("name"))
                 == sel_sub]
-    if not pool:
-        st.info(_t("该筛选下无义位。"))
-        return
 
-    # ---- 双栏：左图式+清单，右释义+定稿 ----
-    left, right = st.columns([3, 4], gap="medium")
+    left, right = st.columns([4, 5], gap="medium")
     with left:
+        labels = [_sense_short(m) for m in pool]
+        idx = st.selectbox(_t("选择义位", "Pick a sense"), range(len(labels)),
+                           format_func=lambda i: labels[i],
+                           key=f"hcd_cat_sense_idx_{cid}")
+        sel = pool[idx]
+        st.caption(_t("共 {n} 条；只填区别特征，右侧自动拼预览。",
+                      "{n} senses; fill distinguishing only.").format(n=len(pool)))
+        # 该义位区别特征编辑（英中）
         with st.container(border=True):
-            st.markdown(f"<h3 style='{HEADER_H3}'>"
-                        f"{_t('板块 1 · 共享图式与范畴说明', 'Block 1 · Shared schema')}"
-                        f"</h3>", unsafe_allow_html=True)
-            st.markdown(f"**{cur['name']}** — {cur.get('genus_label') or ''}")
-            st.caption(_t("原型：{p}", "Prototype: {p}").format(
-                p=_proto_label(cur, members)))
-            st.info(cur.get("schema_text") or _t("（共享图式待研究者定稿）",
-                                                 "(schema pending)"))
-            st.caption(_t("义位 {n} · 子范畴 {s} · 已定稿 {f}",
-                          "Senses {n} · Subcategories {s} · Finalized {f}").format(
-                n=len(included), s=len(cat_subs),
-                f=sum(1 for m in included if m.get("revision_text"))))
-        with st.container(border=True):
-            st.markdown(f"<h3 style='{HEADER_H3}'>"
-                        f"{_t('板块 2 · 义位清单', 'Block 2 · Sense list')}"
-                        f"</h3>", unsafe_allow_html=True)
-            labels = [_sense_short(m) for m in pool]
-            st.caption(_t("共 {n} 条；选择后右侧生成释义草稿。",
-                          "{n} senses; select one to draft.").format(n=len(pool)))
-            idx = st.selectbox(_t("选择义位", "Pick a sense"), range(len(labels)),
-                               format_func=lambda i: labels[i],
-                               key="hcd_cat_sense_idx")
-            sel = pool[idx]
-            st.caption(f"**{sel['verb']}-S{sel['sense_index']}** "
-                       f"{sel.get('sense_label') or ''} "
-                       f"{get_badge_html(str(sel.get('tier') or ''), '#3282B8')}")
+            st.markdown(f"**{_t('区别特征（短语）', 'Distinguishing feature (phrase)')}**")
+            dist_en = st.text_input("English phrase",
+                                    value=str(sel.get("distinguishing_en") or ""),
+                                    key=f"hcd_cat_dist_en_{int(sel['id'])}")
+            dist_zh = st.text_input("中文备注",
+                                    value=str(sel.get("distinguishing") or ""),
+                                    key=f"hcd_cat_dist_zh_{int(sel['id'])}")
+            if _CODER_PLUS & roles:
+                if st.button(_t("保存区别特征", "Save distinguishing"),
+                             key="hcd_cat_save_dist"):
+                    ref = str(sel.get("definition_ref") or "") or None
+                    if cat.save_member_distinguishing(int(sel["id"]),
+                                                      dist_en.strip(),
+                                                      dist_zh.strip(), ref):
+                        ui_kit.flash(_t("区别特征已保存。"))
+                        st.rerun()
+                    else:
+                        st.error(_t("保存失败。"))
 
     with right:
         with st.container(border=True):
-            st.markdown(f"<h3 style='{HEADER_H3}'>"
-                        f"{_t('释义草稿与研究者定稿', 'Draft & researcher final')}"
-                        f"</h3>", unsafe_allow_html=True)
-            sub = sub_map.get(int(sel["subcategory_id"])) if sel.get("subcategory_id") else None
-            st.caption(f"**{_t('语料释义', 'Corpus definition')}**："
-                       f"{sel.get('definition') or ''}")
-            st.caption(f"**{_t('区别特征', 'Distinguishing feature')}**："
-                       f"{sel.get('distinguishing') or ''}")
-            if sub and sub.get("schema_text"):
-                st.caption(f"**{_t('子范畴图式', 'Sub-schema')}**：{sub['schema_text']}")
-            draft = cat.draft_definition(sel, cur, sub)
-            st.markdown(f"**{_t('机器草稿（参考，不自动定稿）', 'Machine draft (reference only)')}**")
-            st.info(draft)
-            st.caption(_t("图式是认知概括，由研究者定稿——机器只给统计与草稿。",
-                          "Schemas are cognitive generalizations; researcher finalizes."))
+            st.markdown(f"**{_t('自动预览（共享图式 + 区别特征）', 'Auto preview (schema + feature)')}**")
+            preview = cat.compose_preview(
+                str(cur.get("schema_en") or ""),
+                str(sel.get("distinguishing_en") or ""))
+            st.info(preview or _t("（先填共享图式与区别特征）",
+                                  "(fill schema and feature first)"))
+            st.caption(_t("语料释义：{d}", "Corpus: {d}").format(
+                d=str(sel.get("definition") or "")))
+            st.caption(_t("预览仅供参考——研究者手动改定稿释义。",
+                          "Preview is reference only; researcher finalizes."))
             final = str(sel.get("revision_text") or "")
             if _CODER_PLUS & roles:
-                # 上位范畴：默认取范畴 genus_label，研究者可按义位覆盖
-                default_genus = str(sel.get("genus_text")
-                                    or cur.get("genus_label") or cur.get("name") or "")
-                genus_val = st.text_input(
-                    _t("上位范畴（可按义位改写；留空回退范畴默认）",
-                       "Superordinate category (per-sense override; blank = default)"),
-                    value=default_genus,
-                    key=f"hcd_cat_genus_{int(sel['id'])}")
-                text = st.text_area(
-                    _t("研究者定稿释义", "Final definition"),
-                    value=final or draft,
-                    height=160, key=f"hcd_cat_def_{int(sel['id'])}")
-                if st.button(_t("保存定稿（含上位范畴）", "Save final + genus"),
+                text = st.text_area(_t("研究者定稿释义", "Final definition"),
+                                    value=final or preview, height=150,
+                                    key=f"hcd_cat_def_{int(sel['id'])}")
+                if st.button(_t("保存定稿", "Save final"),
                              key="hcd_cat_save", type="primary"):
-                    uid = int(me["id"]) if me else None
-                    ok_g = cat.save_genus(int(sel["id"]), genus_val.strip(), uid)
-                    ok_t = cat.save_revision(int(sel["id"]), text, uid)
-                    if ok_g and ok_t:
-                        ui_kit.flash(_t("上位范畴与释义定稿已保存。"))
+                    if cat.save_revision(int(sel["id"]), text,
+                                         int(me["id"]) if me else None):
+                        ui_kit.flash(_t("定稿释义已保存。"))
                         st.rerun()
                     else:
                         st.error(_t("保存失败（数据库不可用？）。"))
             else:
-                st.caption(_t("定稿需 annotator 及以上权限（当前只读浏览）。"))
+                st.caption(_t("定稿需 annotator 及以上权限。"))
                 if final:
                     st.markdown(f"**{_t('研究者定稿', 'Final')}**：{final}")
 
+    # 排除项
+    excluded = [m for m in members if not m["include_in_definition"]]
     if excluded:
-        with st.expander(_t("排除项（隐喻拓展，不做范畴化释义）",
-                            "Excluded (metaphorical, no categorized definition)"),
-                         expanded=False):
+        with st.expander(_t("排除项（隐喻拓展）", "Excluded"), expanded=False):
             for m in excluded:
                 st.caption(f"**{m['verb']}-S{m['sense_index']}** "
-                           f"{m['sense_label']} — {m.get('exclude_reason') or ''}")
+                           f"{m.get('exclude_reason') or ''}")
 
-    # ---- 导出全库 ----
+    # 导出
     st.markdown("---")
     export_rows = []
     for c in cats:
@@ -4347,32 +4376,27 @@ def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
             sub = csubs.get(int(m["subcategory_id"] or 0))
             export_rows.append({
                 _t("大范畴", "Category"): c["name"],
+                _t("上位范畴EN", "Genus EN"): c.get("genus_en") or "",
+                _t("上位范畴中文", "Genus ZH"): c.get("genus_label") or "",
+                _t("共享图式EN", "Schema EN"): c.get("schema_en") or "",
                 _t("子范畴", "Subcategory"): (sub or {}).get("name") or "",
                 _t("层级", "Tier"): m.get("tier") or "",
                 _t("词目", "Verb"): m["verb"],
                 _t("义项号", "Sense no."): m["sense_index"],
-                _t("义位标签", "Sense label"): m["sense_label"],
-                _t("区别特征", "Distinguishing"): m.get("distinguishing") or "",
+                _t("区别特征EN", "Distinguishing EN"):
+                    m.get("distinguishing_en") or "",
+                _t("区别特征中文", "Distinguishing ZH"):
+                    m.get("distinguishing") or "",
+                _t("自动预览", "Preview"): cat.compose_preview(
+                    str(c.get("schema_en") or ""),
+                    str(m.get("distinguishing_en") or "")),
                 _t("语料释义", "Corpus definition"): m.get("definition") or "",
-                _t("释义草稿", "Draft"): cat.draft_definition(m, c, sub),
                 _t("研究者定稿", "Final"): m.get("revision_text") or "",
-                _t("上位范畴(研究者)", "Genus (researcher)"):
-                    m.get("genus_text") or "",
             })
     st.download_button(
         _t("导出范畴化释义（xlsx）", "Export categorized definitions (xlsx)"),
         data=_xlsx_bytes(_t("范畴化释义", "Categorized definitions"), export_rows),
         file_name="hcd_categorized_definitions.xlsx")
-
-
-def _proto_label(category: Dict[str, Any], members: List[Dict[str, Any]]) -> str:
-    """原型义位的可读标签（从成员表按 prototype_sense_id 定位）。"""
-    pid = category.get("prototype_sense_id")
-    if pid:
-        for m in members:
-            if int(m["sense_id"]) == int(pid):
-                return f"{m['verb']}-S{m['sense_index']} {m.get('sense_label') or ''}"
-    return str(category.get("name") or "—")
 
 
 def _sense_short(m: Dict[str, Any]) -> str:

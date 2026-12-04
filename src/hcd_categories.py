@@ -24,8 +24,10 @@ CATEGORY_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS hcd_categories (
         id INT AUTO_INCREMENT PRIMARY KEY,
         name VARCHAR(64) NOT NULL COMMENT '大范畴名：跳/跑/走',
-        genus_label VARCHAR(128) NULL COMMENT '上位范畴释义用语',
-        schema_text TEXT NULL COMMENT '研究者定的共享图式（可修订）',
+        genus_label VARCHAR(128) NULL COMMENT '上位范畴释义用语（中文）',
+        genus_en VARCHAR(128) NULL COMMENT '上位范畴英文（如 self-motion）',
+        schema_text TEXT NULL COMMENT '共享图式中文（研究者定稿）',
+        schema_en TEXT NULL COMMENT '共享图式英文骨架（如 move forward by...）',
         prototype_sense_id INT NULL,
         sort_order INT NOT NULL DEFAULT 0,
         note VARCHAR(255) NULL,
@@ -53,7 +55,9 @@ MEMBER_TABLE_SQL = """
         category_id INT NOT NULL,
         subcategory_id INT NULL,
         tier VARCHAR(16) NULL COMMENT '原型/梯度/边缘',
-        distinguishing TEXT NULL COMMENT '区别特征（下层编码描述）',
+        distinguishing TEXT NULL COMMENT '区别特征（中文）',
+        distinguishing_en VARCHAR(256) NULL COMMENT '区别特征英文短语（平台拼预览用）',
+        definition_ref TEXT NULL COMMENT '原型义位释义（研究者给定）',
         genus_text VARCHAR(128) NULL COMMENT '研究者定的上位范畴措辞（留空回退范畴默认）',
         include_in_definition TINYINT(1) NOT NULL DEFAULT 1,
         exclude_reason VARCHAR(255) NULL,
@@ -93,6 +97,26 @@ def ensure_tables() -> bool:
                                ADD COLUMN genus_text VARCHAR(128) NULL
                                COMMENT '研究者定的上位范畴措辞' AFTER distinguishing""")
                 logger.info("hcd_category_members.genus_text 迁移完成")
+            for table, col, ddl in (
+                ("hcd_categories", "genus_en",
+                 "ALTER TABLE hcd_categories ADD COLUMN genus_en VARCHAR(128) NULL "
+                 "COMMENT '上位范畴英文' AFTER genus_label"),
+                ("hcd_categories", "schema_en",
+                 "ALTER TABLE hcd_categories ADD COLUMN schema_en TEXT NULL "
+                 "COMMENT '共享图式英文骨架' AFTER schema_text"),
+                ("hcd_category_members", "distinguishing_en",
+                 "ALTER TABLE hcd_category_members ADD COLUMN distinguishing_en "
+                 "VARCHAR(256) NULL COMMENT '区别特征英文短语' AFTER distinguishing"),
+                ("hcd_category_members", "definition_ref",
+                 "ALTER TABLE hcd_category_members ADD COLUMN definition_ref TEXT NULL "
+                 "COMMENT '原型义位释义' AFTER distinguishing_en"),
+            ):
+                cur.execute("""SELECT COLUMN_NAME FROM information_schema.COLUMNS
+                               WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s
+                                 AND COLUMN_NAME=%s""", (table, col))
+                if not cur.fetchone():
+                    cur.execute(ddl)
+                    logger.info(f"{table}.{col} 迁移完成")
         return True
     except Exception as e:
         logger.error(f"ensure_tables failed: {e}")
@@ -252,6 +276,62 @@ def save_revision(member_id: int, text: str,
     except Exception as e:
         logger.error(f"save_revision failed: {e}")
         return False
+
+
+def save_category_bilingual(category_id: int, genus_en: str, genus_zh: str,
+                            schema_en: str, schema_zh: str) -> bool:
+    """范畴级双语字段：上位范畴（分类层级）+ 共享图式（书卷骨架）。"""
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """UPDATE hcd_categories
+                   SET genus_en=%s, genus_label=%s, schema_en=%s, schema_text=%s
+                   WHERE id=%s""",
+                (genus_en, genus_zh, schema_en, schema_zh, int(category_id)))
+            return int(cur.rowcount) > 0
+    except Exception as e:
+        logger.error(f"save_category_bilingual failed: {e}")
+        return False
+
+
+def save_member_distinguishing(member_id: int, distinguishing_en: str,
+                               distinguishing_zh: str,
+                               definition_ref: Optional[str] = None) -> bool:
+    """义位级：只填区别特征（英中短语）；原型另存 definition_ref。"""
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """UPDATE hcd_category_members
+                   SET distinguishing_en=%s, distinguishing=%s,
+                       definition_ref=COALESCE(%s, definition_ref)
+                   WHERE id=%s""",
+                (distinguishing_en, distinguishing_zh, definition_ref,
+                 int(member_id)))
+            return int(cur.rowcount) > 0
+    except Exception as e:
+        logger.error(f"save_member_distinguishing failed: {e}")
+        return False
+
+
+def compose_preview(schema_en: str, distinguishing_en: str) -> str:
+    """共享图式 + 区别特征 → 英文释义预览（研究者再手动改定稿）。
+
+    例：schema="move forward by moving legs quickly, faster than walking"
+        distinguishing="smooth steady steps, used of a horse"
+        → "to move forward by moving legs quickly, faster than walking, "
+          "with smooth steady steps, used of a horse"
+    """
+    base = (schema_en or "").strip()
+    if not base:
+        return ""
+    if not base.startswith("to "):
+        base = "to " + base
+    dist = (distinguishing_en or "").strip()
+    if not dist or dist in ("无额外限定，中性原型", "无额外限定", "none", "-"):
+        return base
+    if dist.lower().startswith("with "):
+        return f"{base}, {dist}"
+    return f"{base}, with {dist}"
 
 
 def draft_definition(member: Dict[str, Any], category: Dict[str, Any],
