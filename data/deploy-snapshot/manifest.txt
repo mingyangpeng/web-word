@@ -1,4 +1,4 @@
-tables=76
-generated=2026-12-01 19:04
+tables=79
+generated=2026-12-04 09:44
 source=container-mysql-3306
-sha256=ec1ae59cfa740727a1031bd0967631ef23c6efd2419bdf29add244d49ce51480
+sha256=1b3270df1bee92f5e40f94176f13623b35de73fc64d3132ece6bf6c565fa45d5
