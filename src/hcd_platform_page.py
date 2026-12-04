@@ -905,6 +905,77 @@ def _render_screening_batch_editor(
 # ② 语义特征标注
 # ============================================
 
+def _render_seed_coding_editor(sense: Dict[str, Any], me: Dict[str, Any],
+                               roles: set) -> None:
+    """② 内嵌 ①-B 分域细码：查看/人工修订域内细码（通用 18/19 码仍走上方表单）。
+
+    两码并存、互不覆盖：上方 P/M/C/A 是通用上位码（全库可比），此处 D 域 +
+    G/R/M/A/S 是 seed 流程归纳的域内细码（④ 聚类距离的新依据）。写入走
+    hcd_seed_codebook.update_coding（source=human、updated_by 留痕）。
+    """
+    from src import hcd_seed_codebook as sc
+    book = sc.get_active_codebook()
+    if not book:
+        return
+    sid = int(sense["id"])
+    with st.expander(_t("①-B 分域细码（seed 码本 · 域内细码，④ 聚类依据）",
+                        "①-B Seed codes (domain-specific, drives step ④)"),
+                     expanded=False, on_change="rerun"):
+        st.caption(_t(
+            "生效码本 **{v}**：上方仍是通用 18/19 码；此处为分域细码"
+            "（D 域 + G/R/M/A/S 五维），两套码并存、互不覆盖。",
+            "Active codebook {v}: legacy codes above, domain-specific codes here.",
+        ).format(v=book["version"]))
+        rows = sc.list_codings(int(book["id"]), limit=5000)
+        cur = next((r for r in rows if int(r["sense_id"]) == sid), None)
+        if cur is None:
+            st.info(_t("该义位不在生效码本覆盖范围——回 ①-B 补码后再修订。"))
+            return
+        axes = (book.get("payload") or {}).get("axes") or {}
+
+        def _opts(col_key: str, axis_key: str) -> list:
+            axis_vals = [str(v) for v in (axes.get(axis_key) or [])]
+            used = sorted({str(r.get(col_key) or "") for r in rows
+                           if r.get(col_key)})
+            return sorted(set(axis_vals) | set(used))
+
+        fields = [
+            ("域 D", "domain", sorted({str(r["domain"]) for r in rows
+                                       if r.get("domain")})),
+            ("步态 G", "gait_code", _opts("gait_code", "G")),
+            ("路径 R", "path_code", _opts("path_code", "R")),
+            ("情态 M", "manner_code", _opts("manner_code", "M")),
+            ("参与者 A", "actor_code", _opts("actor_code", "A")),
+            ("社会 S", "social_code", _opts("social_code", "S")),
+        ]
+        cols = st.columns(6)
+        vals = []
+        for col, (label, key, opts) in zip(cols, fields):
+            current = str(cur.get(key) or "")
+            choices = opts if current in opts else [current] + opts
+            with col:
+                vals.append(st.selectbox(
+                    label, choices,
+                    index=choices.index(current) if current in choices else 0,
+                    key=f"hcd_seed_{key}_{sid}"))
+        st.caption(_t("当前来源：{src} · 最近更新 {at}",
+                      "Source: {src} · updated {at}").format(
+            src=cur.get("source") or "—", at=cur.get("updated_at") or "—"))
+        if not (_CODER_PLUS & roles):
+            st.caption(_t("修订需 annotator 及以上权限（当前只读浏览）。"))
+            return
+        if st.button(_t("保存①-B细码修订", "Save seed-code revision"),
+                     key=f"hcd_seed_save_{sid}"):
+            if sc.update_coding(int(book["id"]), sid,
+                                vals[0], vals[1], vals[2], vals[3],
+                                vals[4], vals[5],
+                                int(me["id"]) if me else None):
+                ui_kit.flash(_t("①-B 细码已保存（source=human）。"))
+                st.rerun()
+            else:
+                st.error(_t("保存失败（数据库不可用？）。"))
+
+
 def _sense_option_label(s: Dict[str, Any]) -> str:
     return (f"{s['verb']}｜义项{s['sense_index']}｜{s['sense_label']}"
             f"（{s['levin_class'] or '—'}）")
@@ -1050,6 +1121,7 @@ def _render_tab_annotation(me: Dict[str, Any], roles: set) -> None:
     if _CODER_PLUS & roles:
         _render_ai_prefill(sense, me)
         _render_coding_form(sense, me, roles, coder_id)
+        _render_seed_coding_editor(sense, me, roles)
     else:
         st.caption(_t("特征编码保存需 annotator 及以上权限（当前只读浏览）。"))
 
@@ -2268,7 +2340,28 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
     if not hcd_cluster.HAS_SCIPY:
         st.warning(_t("scipy 未安装，语义分析不可用（pip install scipy）。"))
         return
-    coder_id, matrix, mode = _pick_matrix_with_fallback(me)
+    coder_id, legacy_matrix, mode = _pick_matrix_with_fallback(me)
+
+    # 批次125：切到 ①-B 分域细码——6 维名义变量替换 Gower 距离依据，
+    # 通用 18/19 码仍留在 members[].features 供 ⑥ 模板/导出；旧源保留作对照。
+    src_choice = st.radio(
+        _t("聚类特征源", "Clustering feature source"),
+        ["seed", "legacy"],
+        format_func=lambda v: (
+            _t("①-B 分域细码（6 维名义 · 推荐）", "①-B seed codes (6 nominal)")
+            if v == "seed" else
+            _t("旧通用码（16 项）", "Legacy 16 codes")),
+        horizontal=True, key="hcd_cluster_feature_source")
+    matrix = legacy_matrix
+    if src_choice == "seed":
+        matrix = hcd_cluster.load_hcd_seed_matrix(legacy_matrix)
+        if matrix.get("reason") == "no_codebook":
+            st.info(_t(
+                "尚无生效 ①-B 码本——请先在「① 义位导入与甄别」页展开"
+                "「①-B 编码属性归纳」导入并回填；或切回旧通用码。"))
+            return
+        if not matrix.get("ok") and (matrix.get("incomplete") or 0):
+            mode = "incomplete"
     if mode == "none":
         st.info(_t("尚无任何编码——先在「② 语义特征标注」完成编码，"
                    "再回来做聚类。"))
@@ -2278,11 +2371,14 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
         return
     if mode == "incomplete":
         done = matrix["total"] - matrix["incomplete"]
+        feat_desc = (_t("①-B 6 维分域细码", "6 seed codes") if src_choice == "seed"
+                     else _t("16 项聚类特征", "16 clustering codes"))
         st.warning(_t(
-            "编码矩阵不完整：{done}/{total} 个保留义位的 16 项聚类特征齐全"
+            "编码矩阵不完整：{done}/{total} 个保留义位的 {feat} 齐全"
             "（缺 {miss}）——回「②」补标后回来。聚类按标注者 {coder} 的编码计算。",
-            "Coding matrix incomplete: {done}/{total} complete ({miss} missing).",
-        ).format(done=done, total=matrix["total"],
+            "Coding matrix incomplete: {done}/{total} complete on {feat} "
+            "({miss} missing).",
+        ).format(done=done, total=matrix["total"], feat=feat_desc,
                  miss=matrix["incomplete"],
                  coder=_user_name_map().get(coder_id, str(coder_id))))
         return
@@ -2298,10 +2394,17 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                       "G3 锁定与论文用矩阵须以达标批次为准。"))
 
     names = _user_name_map()
-    st.caption(_t(
-        "聚类按 {coder} 的编码矩阵计算（Gower 相异度 · 16 项聚类特征，"
-        "A1-A3 仅核验不进矩阵）。", "Matrix from coder {coder}.",
-    ).format(coder=names.get(int(coder_id), str(coder_id))))
+    if src_choice == "seed":
+        st.caption(_t(
+            "聚类按 ①-B 生效码本 {v} 的 6 维分域细码计算（名义变量 Gower · "
+            "average/UPGMA）；义位特征快照仍保留通用 18/19 码供 ⑥ 释义模板与导出。",
+            "Matrix from ①-B codebook {v} (6 nominal codes; legacy codes kept).",
+        ).format(v=matrix.get("codebook_version") or "—"))
+    else:
+        st.caption(_t(
+            "聚类按 {coder} 的编码矩阵计算（Gower 相异度 · 16 项聚类特征，"
+            "A1-A3 仅核验不进矩阵）。", "Matrix from coder {coder}.",
+        ).format(coder=names.get(int(coder_id), str(coder_id))))
 
     dendro = _build_dendro_cached(matrix, hcd_cluster.DEFAULT_K)
     if not dendro or not dendro.get("linkage"):
@@ -2309,7 +2412,8 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
         return
 
     sub = st.tabs(["🌳 谱系树与切割", "🏆 典型性排序", "🕸️ 义位图谱",
-                   "🧬 分立复核与锁定", "🗂️ 运行管理", "🧩 大类细分"])
+                   "🧬 分立复核与锁定", "🗂️ 运行管理", "🧩 大类细分",
+                   "🔑 码本组合分组"])
 
     with sub[0]:
         k_max = max(2, min(RECUT_K_MAX, dendro["n_senses"]))
@@ -2609,6 +2713,68 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
     with sub[5]:
         _render_tab_subclustering(me, roles, matrix, passed, names,
                                   int(coder_id) if coder_id else None)
+
+    with sub[6]:
+        st.caption(_t(
+            "①-B 码本的确定性切分：按域内细码联合取值精确分组（不走 Gower/UPGMA，"
+            "无链式效应）。默认 D+G+R+M 四维——即论文 seed 试跑的"
+            "「173 组 / 最大 8 条」口径；可切到含 A/S 的六维。"))
+        use_all = st.toggle(_t("用全六维（D+G+R+M+A/S）", "Use all six codes"),
+                            value=False, key="hcd_seed_group_all")
+        grp = hcd_cluster.seed_codebook_groups(use_all=use_all)
+        if not grp.get("ok"):
+            st.info(_t("尚无生效 ①-B 码本——请先在「① 义位导入与甄别」页"
+                       "导入/回填后再来。"))
+        else:
+            gc1, gc2, gc3 = st.columns(3)
+            gc1.metric(_t("组合组数", "Groups"), grp["n_groups"])
+            gc2.metric(_t("最大组规模", "Largest group"), grp["max_size"])
+            gc3.metric(_t("覆盖义位", "Senses covered"), grp["n_senses"])
+            g_labels = {
+                "domain": _t("域 D", "Domain D"),
+                "gait_code": _t("步态 G", "Gait G"),
+                "path_code": _t("路径 R", "Path R"),
+                "manner_code": _t("情态 M", "Manner M"),
+                "actor_code": _t("参与者 A", "Actor A"),
+                "social_code": _t("社会 S", "Social S"),
+            }
+            st.caption(_t("生效码本 {v} · 分组维度 {keys}",
+                          "Codebook {v} · keys {keys}").format(
+                v=grp["version"],
+                keys=" + ".join(g_labels[k] for k in grp["keys"])))
+            st.dataframe(pd.DataFrame([{
+                _t("组", "Group"): i,
+                _t("规模", "Size"): g["size"],
+                **{g_labels[k]: g["codes"][k] for k in grp["keys"]},
+                _t("代表义位", "Representative"):
+                    f"{g['members'][0]['verb']}-S{g['members'][0]['sense_no']}",
+            } for i, g in enumerate(grp["groups"], start=1)]),
+                width="stretch", hide_index=True)
+            with st.expander(_t("展开查看每组全部义位", "All members per group"),
+                             expanded=False):
+                for i, g in enumerate(grp["groups"][:60], start=1):
+                    st.markdown(f"**{_t('组', 'Group')}{i}（{g['size']}）**："
+                                + "、".join(
+                                    f"{m['verb']}-S{m['sense_no']}"
+                                    for m in g["members"]))
+            export_rows = []
+            for i, g in enumerate(grp["groups"], start=1):
+                for m in g["members"]:
+                    export_rows.append({
+                        _t("组号", "Group"): i,
+                        _t("组规模", "Group size"): g["size"],
+                        **{g_labels[k]: g["codes"][k] for k in grp["keys"]},
+                        _t("义位ID", "Sense ID"): m["sense_id"],
+                        _t("词目", "Verb"): m["verb"],
+                        _t("义项号", "Sense no."): m["sense_no"],
+                        _t("义位标签", "Sense label"): m["sense_label"],
+                        _t("释义", "Definition"): m["definition"],
+                    })
+            st.download_button(
+                _t("导出码本组合分组（xlsx）", "Export seed groups (xlsx)"),
+                data=_xlsx_bytes(_t("码本组合分组", "Seed codebook groups"),
+                                 export_rows),
+                file_name="hcd_seed_groups.xlsx")
 
 
 # ============================================

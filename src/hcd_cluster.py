@@ -60,7 +60,9 @@ logger = logging.getLogger(__name__)
 # cs 取数不进 hcd 链路）
 __all__ = [
     "ALGORITHM", "DEFAULT_K", "HAS_SCIPY",
-    "load_hcd_matrix", "build_hcd_dendrogram", "compute_hcd_typicality",
+    "load_hcd_matrix", "load_hcd_seed_matrix", "seed_codebook_groups",
+    "SEED_CLUSTER_FEATURES", "SEED_FEATURE_LABELS",
+    "build_hcd_dendrogram", "compute_hcd_typicality",
     "build_hcd_graph", "save_hcd_cluster_run", "list_hcd_cluster_runs",
     "latest_hcd_cluster_run", "get_hcd_cluster_run", "set_hcd_cluster_locked",
     "count_locked_clusters", "reassign_hcd_member", "split_hcd_member",
@@ -115,6 +117,81 @@ def _clustering_value_types() -> Tuple[Dict[str, str], Dict[str, Tuple[float, fl
                     continue
                 value_types[sub] = feat["value_type"]
     return value_types, ranges
+
+
+# ①-B 分域细码：6 维名义变量（D 域 + G/R/M/A/S），作为 Gower 距离的新依据。
+# 通用 18/19 码仍留在 members[].features，供 ⑥ 母图式/释义模板与导出消费——
+# 「切到新码本」= 切换距离依据，不是抹掉通用码（批次 125）。
+SEED_CLUSTER_FEATURES: Tuple[str, ...] = (
+    "domain", "gait_code", "path_code", "manner_code", "actor_code",
+    "social_code")
+SEED_FEATURE_LABELS: Dict[str, str] = {
+    "domain": "运动域 D", "gait_code": "步态 G", "path_code": "路径 R",
+    "manner_code": "情态 M", "actor_code": "参与者 A", "social_code": "社会 S",
+}
+
+
+def _seed_value_types() -> Tuple[Dict[str, str], Dict[str, Tuple[float, float]]]:
+    """6 维细码全为名义变量：Gower 中不一致记 1、一致记 0，无需值域。"""
+    return {k: "nominal" for k in SEED_CLUSTER_FEATURES}, {}
+
+
+def load_hcd_seed_matrix(legacy_matrix: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """把 ①-B 生效码本的 6 维细码挂到旧码矩阵上，供 Gower 聚类消费。
+
+    members[].features 仍是通用 16 码（⑥ 模板/A 组核验/导出快照照旧）；
+    members[].seed_features 才是本次 Gower 输入。ok 要求两侧编码都齐全，
+    缺码义位直接剔除并计入 incomplete（页面按闸提示）。
+    """
+    out: Dict[str, Any] = dict(legacy_matrix or {})
+    out["source"] = "seed"
+    try:
+        from src import hcd_seed_codebook as sc
+        book = sc.get_active_codebook()
+    except Exception as e:  # noqa: BLE001 —— 模块/库异常等同无码本
+        logger.error(f"load_hcd_seed_matrix: codebook unavailable: {e}")
+        book = None
+    if not book:
+        out.update({"ok": False, "reason": "no_codebook",
+                    "members": [], "incomplete": len(out.get("members") or [])})
+        return out
+    try:
+        from src import hcd_seed_codebook as sc
+        rows = {int(r["sense_id"]): r for r in
+                sc.list_codings(int(book["id"]), limit=5000)}
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"load_hcd_seed_matrix: codings unavailable: {e}")
+        rows = {}
+    members: List[Dict[str, Any]] = []
+    missing = 0
+    for m in (out.get("members") or []):
+        sid = int(m["sense_id"])
+        r = rows.get(sid)
+        if not r:
+            missing += 1
+            continue
+        feats: Dict[str, str] = {}
+        for k in SEED_CLUSTER_FEATURES:
+            v = str(r.get(k) or "").strip()
+            if not v:
+                missing += 1
+                break
+            feats[k] = v
+        else:
+            m2 = dict(m)
+            m2["seed_features"] = feats
+            members.append(m2)
+    value_types, ranges = _seed_value_types()
+    out.update({
+        "members": members, "value_types": value_types, "ranges": ranges,
+        "codebook_version": book["version"],
+        "codebook_id": int(book["id"]),
+        "incomplete": missing,
+        "reason": "" if not missing else "seed_incomplete",
+        "ok": bool(members) and not missing
+              and bool((legacy_matrix or {}).get("ok")),
+    })
+    return out
 
 
 def load_hcd_matrix(coder_id: Optional[int] = None) -> Dict[str, Any]:
@@ -173,7 +250,10 @@ def build_hcd_dendrogram(matrix: Dict[str, Any], k: int = DEFAULT_K,
         return {}
     value_types = matrix["value_types"]
     ranges = matrix["ranges"]
-    dist = gower_matrix([m["features"] for m in members], value_types, ranges)
+    use_seed = matrix.get("source") == "seed"
+    vectors = [(m.get("seed_features") if use_seed else None) or m["features"]
+               for m in members]
+    dist = gower_matrix(vectors, value_types, ranges)
     z = linkage_from_distance_matrix(dist, method="average")
     cophenetic = None
     if HAS_SCIPY:
@@ -197,6 +277,9 @@ def build_hcd_dendrogram(matrix: Dict[str, Any], k: int = DEFAULT_K,
         "n_senses": len(members),
         "method": "average",
         "metric": "gower",
+        "feature_source": matrix.get("source", "legacy"),
+        "codebook_id": matrix.get("codebook_id"),
+        "codebook_version": matrix.get("codebook_version"),
         "language": language,
         "k": int(k),
         "cut_height": cut_height_for(z, int(k)),
@@ -302,7 +385,11 @@ def save_hcd_cluster_run(dendro: Dict[str, Any], recut: Dict[str, Any],
                    VALUES ('en', %s, %s, %s, %s, %s, %s, %s)""",
                 (ALGORITHM,
                  json.dumps({"k": recut.get("k"),
-                             "method": dendro.get("method")}, ensure_ascii=False),
+                             "method": dendro.get("method"),
+                             "feature_source": dendro.get("feature_source", "legacy"),
+                             "codebook_id": dendro.get("codebook_id"),
+                             "codebook_version": dendro.get("codebook_version")},
+                            ensure_ascii=False),
                  dendro.get("cophenetic"), len(members_all), coder_id,
                  version, created_by),
             )
@@ -633,6 +720,47 @@ SUB_VERSION_PREFIX = "细分"   # 子运行版本前缀（「细分-时间戳」
 _A_CODES = tuple(c for c in hcd_db.HCD_CODES if c.startswith("A"))
 
 
+def seed_codebook_groups(use_all: bool = False) -> Dict[str, Any]:
+    """①-B 码本的确定性切分：按域内细码的联合取值精确分组（非距离聚类）。
+
+    Gower/UPGMA 对名义变量有链式效应（一阶 k=5 仍可出现大簇）；码本联合
+    分组是新码本的直接产物，论文中「最大组 8 条」即出自此口径。默认用
+    D+G+R+M 四维（与 seed 试跑一致），use_all=True 再加 A/S 五维细码。
+    """
+    from src import hcd_seed_codebook as sc
+    book = sc.get_active_codebook()
+    if not book:
+        return {"ok": False, "reason": "no_codebook", "groups": []}
+    keys = SEED_CLUSTER_FEATURES if use_all else SEED_CLUSTER_FEATURES[:4]
+    retained = {int(s["id"]): s for s in hcd_db.list_senses(status="保留")}
+    buckets: Dict[Tuple[str, ...], List[int]] = {}
+    for r in sc.list_codings(int(book["id"]), limit=5000):
+        sid = int(r["sense_id"])
+        if sid not in retained:
+            continue
+        code = tuple(str(r.get(k) or "").strip() or "∅" for k in keys)
+        buckets.setdefault(code, []).append(sid)
+    groups: List[Dict[str, Any]] = []
+    for code, sids in buckets.items():
+        members = [{
+            "sense_id": sid, "verb": retained[sid]["verb"],
+            "sense_no": retained[sid]["sense_index"],
+            "sense_label": retained[sid]["sense_label"],
+            "definition": retained[sid].get("definition") or "",
+        } for sid in sorted(sids)]
+        groups.append({
+            "codes": dict(zip(keys, code)), "code_tuple": code,
+            "label": " / ".join(code), "size": len(sids), "members": members,
+        })
+    groups.sort(key=lambda g: (-g["size"], g["label"]))
+    return {
+        "ok": bool(groups), "groups": groups, "keys": keys,
+        "version": book["version"], "n_groups": len(groups),
+        "n_senses": sum(g["size"] for g in groups),
+        "max_size": max((g["size"] for g in groups), default=0),
+    }
+
+
 def load_parent_cluster_matrix(run_id: int, cluster_id: int) -> Dict[str, Any]:
     """已保存一阶运行的父簇成员 → 子聚类矩阵（同一标注者编码，零重编码）。
 
@@ -703,10 +831,49 @@ def load_parent_cluster_matrix(run_id: int, cluster_id: int) -> Dict[str, Any]:
         a_features[sid] = {c: int(feats_all.get(c, 0) or 0) for c in _A_CODES}
     members.sort(key=lambda m: (m["verb"], str(m["sense_no"]),
                                 m["sense_label"]))
+    feature_source = "legacy"
+    params = run.get("params")
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except (TypeError, ValueError):
+            params = {}
+    params = params or {}
+    if params.get("feature_source") == "seed" and params.get("codebook_id"):
+        # 一阶运行用 ①-B 细码建的树 → 二阶细分必须同一距离依据，两层可比。
+        try:
+            from src import hcd_seed_codebook as sc
+            seed_rows = {int(r["sense_id"]): r for r in
+                         sc.list_codings(int(params["codebook_id"]), limit=5000)}
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"load_parent_cluster_matrix seed codings failed: {e}")
+            seed_rows = {}
+        seed_members: List[Dict[str, Any]] = []
+        for m in members:
+            sid = int(m["sense_id"])
+            r = seed_rows.get(sid)
+            if not r:
+                continue
+            feats: Dict[str, str] = {}
+            for k in SEED_CLUSTER_FEATURES:
+                v = str(r.get(k) or "").strip()
+                if not v:
+                    break
+                feats[k] = v
+            if len(feats) == len(SEED_CLUSTER_FEATURES):
+                m2 = dict(m)
+                m2["seed_features"] = feats
+                seed_members.append(m2)
+        members = seed_members
+        value_types, ranges = _seed_value_types()
+        missing = [sid for sid in member_ids
+                   if sid not in {int(m["sense_id"]) for m in members}]
+        feature_source = "seed"
     out.update({
         "members": members, "incomplete": len(missing),
         "total": len(member_ids), "value_types": value_types,
         "ranges": ranges, "a_features": a_features,
+        "source": feature_source,
         "parent_run_id": int(run_id), "parent_cluster_id": int(cluster_id),
         "parent_cluster_no": int(cluster["cluster_no"]),
         "parent_run_size": int(run.get("n_senses") or 0),
