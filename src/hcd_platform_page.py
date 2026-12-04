@@ -2721,15 +2721,32 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
             "「173 组 / 最大 8 条」口径；可切到含 A/S 的六维。"))
         use_all = st.toggle(_t("用全六维（D+G+R+M+A/S）", "Use all six codes"),
                             value=False, key="hcd_seed_group_all")
+        multi_only = st.toggle(
+            _t("仅看多成员组（隐藏单义位组）", "Multi-member groups only"),
+            value=True, key="hcd_seed_group_multi_only")
         grp = hcd_cluster.seed_codebook_groups(use_all=use_all)
         if not grp.get("ok"):
             st.info(_t("尚无生效 ①-B 码本——请先在「① 义位导入与甄别」页"
                        "导入/回填后再来。"))
         else:
+            # 默认隐藏单义位组：112/173 组为独行义位，作为可分性证据有效，
+            # 但对编者逐组对照无信息量；开关关闭时仍可看全量。
+            shown = [x for x in grp["groups"]
+                     if not multi_only or x["size"] >= 2]
             gc1, gc2, gc3 = st.columns(3)
-            gc1.metric(_t("组合组数", "Groups"), grp["n_groups"])
+            gc1.metric(_t("显示组数", "Groups shown"), len(shown))
             gc2.metric(_t("最大组规模", "Largest group"), grp["max_size"])
-            gc3.metric(_t("覆盖义位", "Senses covered"), grp["n_senses"])
+            gc3.metric(_t("覆盖义位", "Senses covered"),
+                       sum(x["size"] for x in shown))
+            st.caption(_t(
+                "共 {total} 组 / {all} 义位；单义位组 {single} 组已隐藏"
+                "（关闭开关可看全量）。", "Total {total} groups / {all} senses; "
+                "{single} single-member groups hidden.",
+            ).format(total=grp["n_groups"], all=grp["n_senses"],
+                     single=sum(1 for x in grp["groups"] if x["size"] < 2))
+                if multi_only else _t("当前显示全部 {total} 组。",
+                                      "Showing all {total} groups.").format(
+                    total=grp["n_groups"]))
             g_labels = {
                 "domain": _t("域 D", "Domain D"),
                 "gait_code": _t("步态 G", "Gait G"),
@@ -2748,17 +2765,17 @@ def _render_tab_clustering(me: Dict[str, Any], roles: set) -> None:
                 **{g_labels[k]: g["codes"][k] for k in grp["keys"]},
                 _t("代表义位", "Representative"):
                     f"{g['members'][0]['verb']}-S{g['members'][0]['sense_no']}",
-            } for i, g in enumerate(grp["groups"], start=1)]),
+            } for i, g in enumerate(shown, start=1)]),
                 width="stretch", hide_index=True)
             with st.expander(_t("展开查看每组全部义位", "All members per group"),
                              expanded=False):
-                for i, g in enumerate(grp["groups"][:60], start=1):
+                for i, g in enumerate(shown, start=1):
                     st.markdown(f"**{_t('组', 'Group')}{i}（{g['size']}）**："
                                 + "、".join(
                                     f"{m['verb']}-S{m['sense_no']}"
                                     for m in g["members"]))
             export_rows = []
-            for i, g in enumerate(grp["groups"], start=1):
+            for i, g in enumerate(shown, start=1):
                 for m in g["members"]:
                     export_rows.append({
                         _t("组号", "Group"): i,
