@@ -4302,15 +4302,25 @@ def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
                           "Schemas are cognitive generalizations; researcher finalizes."))
             final = str(sel.get("revision_text") or "")
             if _CODER_PLUS & roles:
+                # 上位范畴：默认取范畴 genus_label，研究者可按义位覆盖
+                default_genus = str(sel.get("genus_text")
+                                    or cur.get("genus_label") or cur.get("name") or "")
+                genus_val = st.text_input(
+                    _t("上位范畴（可按义位改写；留空回退范畴默认）",
+                       "Superordinate category (per-sense override; blank = default)"),
+                    value=default_genus,
+                    key=f"hcd_cat_genus_{int(sel['id'])}")
                 text = st.text_area(
                     _t("研究者定稿释义", "Final definition"),
                     value=final or draft,
                     height=160, key=f"hcd_cat_def_{int(sel['id'])}")
-                if st.button(_t("保存定稿", "Save final"),
+                if st.button(_t("保存定稿（含上位范畴）", "Save final + genus"),
                              key="hcd_cat_save", type="primary"):
-                    if cat.save_revision(int(sel["id"]), text,
-                                         int(me["id"]) if me else None):
-                        ui_kit.flash(_t("范畴化释义定稿已保存。"))
+                    uid = int(me["id"]) if me else None
+                    ok_g = cat.save_genus(int(sel["id"]), genus_val.strip(), uid)
+                    ok_t = cat.save_revision(int(sel["id"]), text, uid)
+                    if ok_g and ok_t:
+                        ui_kit.flash(_t("上位范畴与释义定稿已保存。"))
                         st.rerun()
                     else:
                         st.error(_t("保存失败（数据库不可用？）。"))
@@ -4346,6 +4356,8 @@ def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
                 _t("语料释义", "Corpus definition"): m.get("definition") or "",
                 _t("释义草稿", "Draft"): cat.draft_definition(m, c, sub),
                 _t("研究者定稿", "Final"): m.get("revision_text") or "",
+                _t("上位范畴(研究者)", "Genus (researcher)"):
+                    m.get("genus_text") or "",
             })
     st.download_button(
         _t("导出范畴化释义（xlsx）", "Export categorized definitions (xlsx)"),

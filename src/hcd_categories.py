@@ -54,6 +54,7 @@ MEMBER_TABLE_SQL = """
         subcategory_id INT NULL,
         tier VARCHAR(16) NULL COMMENT '原型/梯度/边缘',
         distinguishing TEXT NULL COMMENT '区别特征（下层编码描述）',
+        genus_text VARCHAR(128) NULL COMMENT '研究者定的上位范畴措辞（留空回退范畴默认）',
         include_in_definition TINYINT(1) NOT NULL DEFAULT 1,
         exclude_reason VARCHAR(255) NULL,
         revision_text TEXT NULL COMMENT '研究者定稿释义（空则用引擎草稿）',
@@ -78,11 +79,20 @@ def register_tables() -> None:
 
 
 def ensure_tables() -> bool:
-    """直接建表（供导入脚本在未重启应用时调用）。"""
+    """直接建表 + 轻量列迁移（供导入脚本在未重启应用时调用）。"""
     try:
         with get_db_cursor() as cur:
             for sql in TABLES:
                 cur.execute(sql)
+            cur.execute("""SELECT COLUMN_NAME FROM information_schema.COLUMNS
+                           WHERE TABLE_SCHEMA=DATABASE()
+                             AND TABLE_NAME='hcd_category_members'
+                             AND COLUMN_NAME='genus_text'""")
+            if not cur.fetchone():
+                cur.execute("""ALTER TABLE hcd_category_members
+                               ADD COLUMN genus_text VARCHAR(128) NULL
+                               COMMENT '研究者定的上位范畴措辞' AFTER distinguishing""")
+                logger.info("hcd_category_members.genus_text 迁移完成")
         return True
     except Exception as e:
         logger.error(f"ensure_tables failed: {e}")
@@ -139,21 +149,25 @@ def save_subcategory(category_id: int, name: str, schema_text: str,
 def save_member(sense_id: int, category_id: int,
                 subcategory_id: Optional[int], tier: str,
                 distinguishing: str, include: bool = True,
-                exclude_reason: str = "", note: str = "") -> bool:
+                exclude_reason: str = "", note: str = "",
+                genus_text: Optional[str] = None) -> bool:
     try:
         with get_db_cursor() as cur:
             cur.execute(
                 """INSERT INTO hcd_category_members
                    (sense_id, category_id, subcategory_id, tier,
-                    distinguishing, include_in_definition, exclude_reason, note)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                    distinguishing, genus_text, include_in_definition,
+                    exclude_reason, note)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                    ON DUPLICATE KEY UPDATE
                      subcategory_id=VALUES(subcategory_id), tier=VALUES(tier),
                      distinguishing=VALUES(distinguishing),
+                     genus_text=COALESCE(VALUES(genus_text), genus_text),
                      include_in_definition=VALUES(include_in_definition),
                      exclude_reason=VALUES(exclude_reason), note=VALUES(note)""",
                 (int(sense_id), int(category_id), subcategory_id, tier,
-                 distinguishing, 1 if include else 0, exclude_reason, note))
+                 distinguishing, genus_text, 1 if include else 0,
+                 exclude_reason, note))
             return True
     except Exception as e:
         logger.error(f"save_member failed: {e}")
@@ -209,6 +223,23 @@ def list_members(category_id: Optional[int] = None,
         return []
 
 
+def save_genus(member_id: int, genus_text: str,
+               revised_by: Optional[int]) -> bool:
+    """研究者定上位范畴措辞（空串=回退范畴默认）。"""
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """UPDATE hcd_category_members
+                   SET genus_text=%s, revised_by=COALESCE(%s, revised_by),
+                       revised_at=NOW()
+                   WHERE id=%s""",
+                (genus_text or None, revised_by, int(member_id)))
+            return int(cur.rowcount) > 0
+    except Exception as e:
+        logger.error(f"save_genus failed: {e}")
+        return False
+
+
 def save_revision(member_id: int, text: str,
                   revised_by: Optional[int]) -> bool:
     try:
@@ -229,7 +260,8 @@ def draft_definition(member: Dict[str, Any], category: Dict[str, Any],
 
     这里只用已确认的范畴文字与义位编码证据拼装，不做认知概括（图式由研究者定）。
     """
-    genus = str(category.get("genus_label") or category.get("name") or "")
+    genus = str(member.get("genus_text")
+                or category.get("genus_label") or category.get("name") or "")
     sub_name = str((sub or {}).get("name") or "")
     sub_schema = str((sub or {}).get("schema_text") or "")
     tier = str(member.get("tier") or "")
