@@ -341,6 +341,84 @@ def _render_tab_screening(roles: set, stats: Dict[str, int]) -> None:
     st.markdown("---")
     _render_screening_workbench(roles)
 
+    # ①-B seed 驱动编码属性归纳（批次 124：分域码本 + 全量重编码，折叠不扰主流程）
+    st.markdown("---")
+    _render_seed_codebook_section(roles)
+
+
+def _render_seed_codebook_section(roles: set) -> None:
+    """①-B：分域码本状态 + 全量重编码统计 + 逐条人工修订（AI 草稿可改）。"""
+    from src import hcd_seed_codebook as sc
+    with st.expander(_t("①-B 编码属性归纳（seed 驱动 · 分域码本）",
+                        "①-B Seed-driven codebook"), expanded=False):
+        book = sc.get_active_codebook()
+        if not book:
+            st.info(_t(
+                "尚无生效分域码本——先用 ①-B 导入脚本落码本并重编码。",
+                "No active seed codebook yet."))
+            return
+        b = book["payload"] or {}
+        st.caption(_t(
+            "生效码本 **{v}** · {n} 义位 · {d} 域（seed 抽小样本→AI列属性→人工改并→抽象通用码→全量重编码）。"
+            "通用 18/19 码不变，此处为域内细码。",
+            "Active codebook {v}: {n} senses, {d} domains.",
+        ).format(v=book["version"], n=book["n_senses"],
+                 d=len(b.get("domains") or {})))
+        sts = sc.stats(int(book["id"]))
+        c1, c2, c3 = st.columns(3)
+        c1.metric(_t("已重编码", "Coded"), sts["n"])
+        c2.metric(_t("人工修订", "Human-edited"), sts["human_n"])
+        c3.metric(_t("覆盖域", "Domains"), sts["domains"])
+        if sts["by_domain"]:
+            st.bar_chart({r["domain"]: int(r["n"]) for r in sts["by_domain"]})
+        if not (_REVIEWER_PLUS & roles):
+            st.caption(_t("逐条修订需 reviewer 及以上权限。"))
+            return
+        rows = sc.list_codings(int(book["id"]), limit=1000)
+        if not rows:
+            st.info(_t("码本下暂无重编码结果。"))
+            return
+        st.markdown(f"<h3 style='{HEADER_H3}'>逐条人工修订（AI 草稿可改）</h3>",
+                    unsafe_allow_html=True)
+        dom_opts = sorted({str(r["domain"]) for r in rows
+                           if r.get("domain")})
+        pick = st.selectbox(
+            _t("按义位定位", "Locate sense"),
+            [int(r["sense_id"]) for r in rows],
+            format_func=lambda sid: next(
+                f"{r['verb']}-{r['sense_index']} {r['sense_label']}"
+                for r in rows if int(r["sense_id"]) == sid),
+            key="hcd_seed_pick")
+        cur = next(r for r in rows if int(r["sense_id"]) == pick)
+        st.caption(str(cur.get("definition") or ""))
+        dcols = st.columns(6)
+        vals = []
+        fields = [
+            ("域", "domain", dom_opts),
+            ("步态 G", "gait_code", sorted({str(r["gait_code"]) for r in rows})),
+            ("路径 R", "path_code", sorted({str(r["path_code"]) for r in rows})),
+            ("情态 M", "manner_code", sorted({str(r["manner_code"]) for r in rows})),
+            ("参与者 A", "actor_code", sorted({str(r["actor_code"]) for r in rows})),
+            ("社会 S", "social_code", sorted({str(r["social_code"]) for r in rows})),
+        ]
+        for col, (label, key, opts) in zip(dcols, fields):
+            current = str(cur.get(key) or "")
+            choices = opts if current in opts else [current] + opts
+            with col:
+                vals.append(st.selectbox(
+                    label, choices,
+                    index=choices.index(current) if current in choices else 0,
+                    key=f"hcd_seed_edit_{key}"))
+        me = _current_user()
+        if st.button(_t("保存修订", "Save revision"), key="hcd_seed_save"):
+            if sc.update_coding(int(book["id"]), pick,
+                                vals[0], vals[1], vals[2], vals[3], vals[4], vals[5],
+                                int(me["id"]) if me else None):
+                ui_kit.flash(_t("①-B 修订已保存（source=human）。"))
+                st.rerun()
+            else:
+                st.error(_t("保存失败（数据库不可用？）。"))
+
 
 def _render_pool_export(roles: set, stats: Dict[str, int]) -> None:
     """义位池分表导出（batch91：五页组）——完整义位（全库全字段镜像）/

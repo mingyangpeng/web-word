@@ -604,6 +604,12 @@ def _register_hcd_tables() -> None:
         hcd_db.register_tables()
     except ImportError as e:
         logger.warning(f"hcd_db module unavailable, skip its tables: {e}")
+    # ①-B 分域码本 + 全量重编码两表（表结构单一来源在 hcd_seed_codebook）
+    try:
+        from src import hcd_seed_codebook
+        hcd_seed_codebook.register_tables()
+    except ImportError as e:
+        logger.warning(f"hcd_seed_codebook module unavailable, skip: {e}")
 
 # ============================================
 # 结构迁移
