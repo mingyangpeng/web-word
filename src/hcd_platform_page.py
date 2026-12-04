@@ -207,6 +207,7 @@ def _hcd_tab_labels() -> list:
            "⑤ Semantic Search, Visualization & Corpus Evidence"),
         _t("⑥ 图式与释义模板", "⑥ Schemas & Templates"),
         _t("⑦ 复现材料导出", "⑦ Replication Export"),
+        _t("⑧ 范畴化释义", "⑧ Categorized Definitions"),
     ]
 
 
@@ -262,6 +263,8 @@ def render_hcd_platform_page() -> None:
         _render_tab_templates(me, roles)
     with tabs[6]:
         _render_tab_replication(me, roles)
+    with tabs[7]:
+        _render_tab_categorized_definitions(me, roles)
 
 
 def _render_header() -> None:
@@ -4191,3 +4194,140 @@ def _xlsx_download(title: str, filename: str, rows: List[Dict[str, Any]]) -> Non
                            mime="application/vnd.openxmlformats-officedocument"
                                 ".spreadsheetml.sheet",
                            key=f"hcd_btn_export_{filename}")
+
+
+# ============================================
+# ⑧ 范畴化释义（批次127）：大范畴 → 子范畴 → 义位三层工作台
+# ============================================
+
+
+def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
+    """按研究者定的范畴体系生成释义草稿、定稿留痕、导出。
+
+    数据来自 hcd_categories（v4 草案：跳/跑/走 + 子范畴 + 29 义位归属）；
+    隐喻拓展义位（hop-S3）单列排除，不进范畴统计与释义。
+    """
+    from src import hcd_categories as cat
+
+    cats = cat.list_categories()
+    if not cats:
+        st.info(_t("尚无范畴体系——请先运行 scripts/load_categories.py 导入草案。"))
+        return
+    st.caption(_t(
+        "范畴化释义：大范畴（基本层次，作释义上位词）→ 子范畴（运动图式）→ 义位"
+        "（原型/梯度/边缘）。范畴名与图式由研究者定；机器只给统计与草稿。"
+        "隐喻拓展义位不纳入。"))
+
+    all_members = cat.list_members()
+    by_cat = {int(c["id"]): [m for m in all_members
+                             if int(m["category_id"]) == int(c["id"])]
+              for c in cats}
+    inc = {cid: sum(1 for m in ms if m["include_in_definition"])
+           for cid, ms in by_cat.items()}
+    subs = {int(c["id"]): cat.list_subcategories(int(c["id"])) for c in cats}
+
+    metric_cols = st.columns(len(cats))
+    for col, c in zip(metric_cols, cats):
+        cid = int(c["id"])
+        col.metric(str(c["name"]), inc[cid],
+                   help=_t("纳入释义义位数（共 {n} 归属）",
+                           "Senses included (of {n})").format(n=len(by_cat[cid])))
+
+    # 大范畴切换
+    cat_names = [str(c["name"]) for c in cats]
+    sel_cat = st.radio(_t("大范畴", "Major category"), cat_names,
+                       horizontal=True, key="hcd_cat_pick")
+    cur = next(c for c in cats if str(c["name"]) == sel_cat)
+    cid = int(cur["id"])
+    members = by_cat[cid]
+    cat_subs = subs[cid]
+    sub_map = {int(s["id"]): s for s in cat_subs}
+
+    st.markdown("---")
+    st.markdown(f"### {_t('大范畴', 'Category')}：{cur['name']}")
+    if cur.get("schema_text"):
+        st.caption(f"**{_t('共享图式', 'Shared schema')}**：{cur['schema_text']}")
+    proto_id = cur.get("prototype_sense_id")
+    proto = next((m for m in members
+                  if int(m["sense_id"]) == int(proto_id)) if proto_id else None, None)
+    if proto:
+        st.caption(_t("原型：{v}-S{no}", "Prototype: {v}-S{no}").format(
+            v=proto["verb"], no=proto["sense_index"]))
+
+    excluded = [m for m in members if not m["include_in_definition"]]
+    included = [m for m in members if m["include_in_definition"]]
+    if excluded:
+        with st.expander(_t("排除项（隐喻拓展，不做范畴化释义）",
+                            "Excluded (metaphorical, no categorized definition)"),
+                         expanded=False):
+            for m in excluded:
+                st.caption(f"**{m['verb']}-S{m['sense_index']}** "
+                           f"{m['sense_label']} — {m.get('exclude_reason') or ''}")
+
+    # 子范畴分组
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for m in included:
+        sub_id = m.get("subcategory_id")
+        sub_row = sub_map.get(int(sub_id)) if sub_id is not None else None
+        sname = str((sub_row or {}).get("name")
+                    or _t("无子范畴（原型/梯度直隶大范畴）",
+                          "No subcategory (direct member)"))
+        groups.setdefault(sname, []).append(m)
+    for sname, sms in groups.items():
+        sub = next((s for s in cat_subs if str(s["name"]) == sname), None)
+        st.markdown(f"#### {_t('子范畴', 'Subcategory')}：{sname}")
+        if sub and sub.get("schema_text"):
+            st.caption(f"{_t('图式', 'Schema')}：{sub['schema_text']}")
+        for m in sms:
+            mid = int(m["id"])
+            label = f"{m['verb']}-S{m['sense_index']} {m['sense_label']}（{m.get('tier') or '—'}）"
+            with st.expander(label, expanded=False, on_change="rerun"):
+                st.caption(f"**{_t('语料释义', 'Corpus definition')}**："
+                           f"{m.get('definition') or ''}")
+                st.caption(f"**{_t('区别特征', 'Distinguishing feature')}**："
+                           f"{m.get('distinguishing') or ''}")
+                draft = cat.draft_definition(m, cur, sub)
+                st.markdown(f"**{_t('释义草稿', 'Definition draft')}**：{draft}")
+                final = str(m.get("revision_text") or "")
+                if final:
+                    st.markdown(f"**{_t('研究者定稿', 'Researcher final')}**：{final}")
+                if _CODER_PLUS & roles:
+                    default = final or draft
+                    text = st.text_area(
+                        _t("定稿释义（可改草稿后保存）", "Final definition"),
+                        value=default, key=f"hcd_cat_def_{mid}", height=100)
+                    if st.button(_t("保存定稿", "Save final"),
+                                 key=f"hcd_cat_save_{mid}"):
+                        if cat.save_revision(mid, text, int(me["id"]) if me else None):
+                            ui_kit.flash(_t("范畴化释义定稿已保存。"))
+                            st.rerun()
+                        else:
+                            st.error(_t("保存失败（数据库不可用？）。"))
+                else:
+                    st.caption(_t("定稿需 annotator 及以上权限。"))
+
+    # 导出全库范畴化释义
+    st.markdown("---")
+    export_rows = []
+    for c in cats:
+        ccid = int(c["id"])
+        csubs = {int(s["id"]): s for s in subs[ccid]}
+        for m in by_cat[ccid]:
+            sub = csubs.get(int(m["subcategory_id"] or 0))
+            export_rows.append({
+                _t("大范畴", "Category"): c["name"],
+                _t("子范畴", "Subcategory"): (sub or {}).get("name") or "",
+                _t("层级", "Tier"): m.get("tier") or "",
+                _t("词目", "Verb"): m["verb"],
+                _t("义项号", "Sense no."): m["sense_index"],
+                _t("义位标签", "Sense label"): m["sense_label"],
+                _t("区别特征", "Distinguishing"): m.get("distinguishing") or "",
+                _t("语料释义", "Corpus definition"): m.get("definition") or "",
+                _t("释义草稿", "Draft"): cat.draft_definition(m, c, sub),
+                _t("研究者定稿", "Final"): m.get("revision_text") or "",
+                _t("纳入", "Included"): "是" if m["include_in_definition"] else "否·隐喻拓展",
+            })
+    st.download_button(
+        _t("导出范畴化释义（xlsx）", "Export categorized definitions (xlsx)"),
+        data=_xlsx_bytes(_t("范畴化释义", "Categorized definitions"), export_rows),
+        file_name="hcd_categorized_definitions.xlsx")

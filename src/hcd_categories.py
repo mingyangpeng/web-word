@@ -1,0 +1,248 @@
+"""范畴化释义 —— 大范畴/子范畴/义位三层体系（批次 127）。
+
+设计口径（见 docs/dev/CATEGORY_REVIEW_PRINCIPLES.md）：
+  * 大范畴 = 认知基本层次（跳/跑/走），是词典释义的上位词（genus）；
+  * 子范畴 = 大范畴内部的运动图式细分（弹跳/腾空跃起/越障…），
+    不另立平行大范畴；
+  * 义位归属带层级（原型/梯度/边缘），区别特征来自下层编码属性；
+  * 隐喻拓展义位（如 hop-S3）不纳入范畴化释义，单列排除。
+
+与现有资产的关系：数据来自 ①/①-B/②（不重新编码）；释义文字复用
+template_engine 的拼装规则，仅前置「上位范畴 + 子范畴」两段；⑥ 原页不动。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Optional
+
+from src.mysql_db import get_db_cursor
+
+logger = logging.getLogger(__name__)
+
+CATEGORY_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS hcd_categories (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(64) NOT NULL COMMENT '大范畴名：跳/跑/走',
+        genus_label VARCHAR(128) NULL COMMENT '上位范畴释义用语',
+        schema_text TEXT NULL COMMENT '研究者定的共享图式（可修订）',
+        prototype_sense_id INT NULL,
+        sort_order INT NOT NULL DEFAULT 0,
+        note VARCHAR(255) NULL,
+        created_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uk_cat_name (name)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+
+SUBCATEGORY_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS hcd_subcategories (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        category_id INT NOT NULL,
+        name VARCHAR(64) NOT NULL COMMENT '子范畴名：弹跳/腾空跃起/越障',
+        schema_text TEXT NULL COMMENT '子范畴运动图式（研究者定）',
+        sort_order INT NOT NULL DEFAULT 0,
+        note VARCHAR(255) NULL,
+        UNIQUE KEY uk_cat_sub (category_id, name),
+        KEY idx_cat (category_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+
+MEMBER_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS hcd_category_members (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        sense_id INT NOT NULL,
+        category_id INT NOT NULL,
+        subcategory_id INT NULL,
+        tier VARCHAR(16) NULL COMMENT '原型/梯度/边缘',
+        distinguishing TEXT NULL COMMENT '区别特征（下层编码描述）',
+        include_in_definition TINYINT(1) NOT NULL DEFAULT 1,
+        exclude_reason VARCHAR(255) NULL,
+        revision_text TEXT NULL COMMENT '研究者定稿释义（空则用引擎草稿）',
+        revised_by INT NULL,
+        revised_at TIMESTAMP NULL,
+        note VARCHAR(255) NULL,
+        UNIQUE KEY uk_sense_cat (sense_id, category_id),
+        KEY idx_cat_sub (category_id, subcategory_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+
+TABLES = (CATEGORY_TABLE_SQL, SUBCATEGORY_TABLE_SQL, MEMBER_TABLE_SQL)
+
+
+def register_tables() -> None:
+    from src import mysql_db
+    for sql in TABLES:
+        name = sql.split("CREATE TABLE IF NOT EXISTS ")[1].split(" ")[0]
+        if not any(f"CREATE TABLE IF NOT EXISTS {name} " in s
+                   or f"CREATE TABLE IF NOT EXISTS {name} (" in s
+                   for s in mysql_db.CREATE_TABLES_SQL):
+            mysql_db.CREATE_TABLES_SQL.append(sql)
+
+
+def ensure_tables() -> bool:
+    """直接建表（供导入脚本在未重启应用时调用）。"""
+    try:
+        with get_db_cursor() as cur:
+            for sql in TABLES:
+                cur.execute(sql)
+        return True
+    except Exception as e:
+        logger.error(f"ensure_tables failed: {e}")
+        return False
+
+
+def save_category(name: str, genus_label: str, schema_text: str,
+                  prototype_sense_id: Optional[int], sort_order: int,
+                  created_by: Optional[int] = None) -> Optional[int]:
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """INSERT INTO hcd_categories
+                   (name, genus_label, schema_text, prototype_sense_id,
+                    sort_order, created_by)
+                   VALUES (%s,%s,%s,%s,%s,%s)
+                   ON DUPLICATE KEY UPDATE
+                     genus_label=VALUES(genus_label),
+                     schema_text=VALUES(schema_text),
+                     prototype_sense_id=VALUES(prototype_sense_id),
+                     sort_order=VALUES(sort_order)""",
+                (name, genus_label, schema_text, prototype_sense_id,
+                 sort_order, created_by))
+            cur.execute("SELECT id FROM hcd_categories WHERE name=%s", (name,))
+            row = cur.fetchone()
+            return int(row["id"]) if row else None
+    except Exception as e:
+        logger.error(f"save_category failed: {e}")
+        return None
+
+
+def save_subcategory(category_id: int, name: str, schema_text: str,
+                     sort_order: int = 0, note: str = "") -> Optional[int]:
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """INSERT INTO hcd_subcategories
+                   (category_id, name, schema_text, sort_order, note)
+                   VALUES (%s,%s,%s,%s,%s)
+                   ON DUPLICATE KEY UPDATE
+                     schema_text=VALUES(schema_text),
+                     sort_order=VALUES(sort_order), note=VALUES(note)""",
+                (int(category_id), name, schema_text, int(sort_order), note))
+            cur.execute(
+                "SELECT id FROM hcd_subcategories WHERE category_id=%s AND name=%s",
+                (int(category_id), name))
+            row = cur.fetchone()
+            return int(row["id"]) if row else None
+    except Exception as e:
+        logger.error(f"save_subcategory failed: {e}")
+        return None
+
+
+def save_member(sense_id: int, category_id: int,
+                subcategory_id: Optional[int], tier: str,
+                distinguishing: str, include: bool = True,
+                exclude_reason: str = "", note: str = "") -> bool:
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """INSERT INTO hcd_category_members
+                   (sense_id, category_id, subcategory_id, tier,
+                    distinguishing, include_in_definition, exclude_reason, note)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                   ON DUPLICATE KEY UPDATE
+                     subcategory_id=VALUES(subcategory_id), tier=VALUES(tier),
+                     distinguishing=VALUES(distinguishing),
+                     include_in_definition=VALUES(include_in_definition),
+                     exclude_reason=VALUES(exclude_reason), note=VALUES(note)""",
+                (int(sense_id), int(category_id), subcategory_id, tier,
+                 distinguishing, 1 if include else 0, exclude_reason, note))
+            return True
+    except Exception as e:
+        logger.error(f"save_member failed: {e}")
+        return False
+
+
+def list_categories() -> List[Dict[str, Any]]:
+    try:
+        with get_db_cursor() as cur:
+            cur.execute("SELECT * FROM hcd_categories ORDER BY sort_order, id")
+            return list(cur.fetchall())
+    except Exception as e:
+        logger.error(f"list_categories failed: {e}")
+        return []
+
+
+def list_subcategories(category_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    try:
+        with get_db_cursor() as cur:
+            if category_id:
+                cur.execute(
+                    "SELECT * FROM hcd_subcategories WHERE category_id=%s "
+                    "ORDER BY sort_order, id", (int(category_id),))
+            else:
+                cur.execute("SELECT * FROM hcd_subcategories ORDER BY category_id, sort_order, id")
+            return list(cur.fetchall())
+    except Exception as e:
+        logger.error(f"list_subcategories failed: {e}")
+        return []
+
+
+def list_members(category_id: Optional[int] = None,
+                 include_only: bool = False) -> List[Dict[str, Any]]:
+    try:
+        with get_db_cursor() as cur:
+            sql = ("SELECT m.*, s.verb, s.sense_index, s.sense_label, "
+                   "s.definition, s.levin_class "
+                   "FROM hcd_category_members m "
+                   "JOIN hcd_senses s ON s.id=m.sense_id WHERE 1=1")
+            args: List[Any] = []
+            if category_id:
+                sql += " AND m.category_id=%s"
+                args.append(int(category_id))
+            if include_only:
+                sql += " AND m.include_in_definition=1"
+            sql += (" ORDER BY m.category_id, m.subcategory_id, "
+                    "FIELD(m.tier,'原型','梯度','边缘'), s.verb, "
+                    "CAST(s.sense_index AS UNSIGNED)")
+            cur.execute(sql, args)
+            return list(cur.fetchall())
+    except Exception as e:
+        logger.error(f"list_members failed: {e}")
+        return []
+
+
+def save_revision(member_id: int, text: str,
+                  revised_by: Optional[int]) -> bool:
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """UPDATE hcd_category_members
+                   SET revision_text=%s, revised_by=%s, revised_at=NOW()
+                   WHERE id=%s""", (text, revised_by, int(member_id)))
+            return int(cur.rowcount) > 0
+    except Exception as e:
+        logger.error(f"save_revision failed: {e}")
+        return False
+
+
+def draft_definition(member: Dict[str, Any], category: Dict[str, Any],
+                     sub: Optional[Dict[str, Any]] = None) -> str:
+    """范畴化释义草稿：上位范畴 + 子范畴图式 + 区别特征 + 引擎通用部件。
+
+    这里只用已确认的范畴文字与义位编码证据拼装，不做认知概括（图式由研究者定）。
+    """
+    genus = str(category.get("genus_label") or category.get("name") or "")
+    sub_name = str((sub or {}).get("name") or "")
+    sub_schema = str((sub or {}).get("schema_text") or "")
+    tier = str(member.get("tier") or "")
+    dist = str(member.get("distinguishing") or "")
+    definition = str(member.get("definition") or "")
+    parts = [f"【上位范畴：{genus}】"]
+    if sub_name:
+        parts.append(f"子范畴：{sub_name}")
+    if sub_schema:
+        parts.append(sub_schema)
+    if dist:
+        parts.append(f"区别特征：{dist}")
+    if tier:
+        parts.append(f"范畴层级：{tier}")
+    parts.append(f"语料释义：{definition}")
+    return "；".join(parts)

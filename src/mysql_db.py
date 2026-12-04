@@ -610,6 +610,12 @@ def _register_hcd_tables() -> None:
         hcd_seed_codebook.register_tables()
     except ImportError as e:
         logger.warning(f"hcd_seed_codebook module unavailable, skip: {e}")
+    # 范畴化释义三表（表结构单一来源在 hcd_categories）
+    try:
+        from src import hcd_categories
+        hcd_categories.register_tables()
+    except ImportError as e:
+        logger.warning(f"hcd_categories module unavailable, skip: {e}")
 
 # ============================================
 # 结构迁移
