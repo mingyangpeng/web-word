@@ -314,24 +314,30 @@ def save_member_distinguishing(member_id: int, distinguishing_en: str,
 
 
 def compose_preview(schema_en: str, distinguishing_en: str) -> str:
-    """共享图式 + 区别特征 → 英文释义预览（研究者再手动改定稿）。
+    """属词（或共享图式）+ 区别特征 → 英文释义预览（研究者再手动改定稿）。
 
-    例：schema="move forward by moving legs quickly, faster than walking"
-        distinguishing="smooth steady steps, used of a horse"
-        → "to move forward by moving legs quickly, faster than walking, "
-          "with smooth steady steps, used of a horse"
+    两种口径自动判别：
+      * 属词模式（schema 为单个动词，如 "run"）：
+        run + "smooth steady steps, used of a horse"
+        → "to run with smooth steady steps, used of a horse"
+      * 长句模式（schema 含空格，如 "move forward by..."）：
+        → "to move forward by ..., with smooth steady steps, used of a horse"
     """
     base = (schema_en or "").strip()
     if not base:
         return ""
-    if not base.startswith("to "):
-        base = "to " + base
     dist = (distinguishing_en or "").strip()
-    if not dist or dist in ("无额外限定，中性原型", "无额外限定", "none", "-"):
-        return base
-    if dist.lower().startswith("with "):
-        return f"{base}, {dist}"
-    return f"{base}, with {dist}"
+    neutral = not dist or dist in ("无额外限定，中性原型", "无额外限定",
+                                   "none", "-")
+    genus_mode = " " not in base and not base.startswith("to ")
+    to_base = base if base.startswith("to ") else "to " + base
+    if neutral:
+        return to_base
+    if genus_mode:
+        return f"{to_base} {dist}" if dist.lower().startswith("with ") \
+               else f"{to_base} with {dist}"
+    return f"{to_base}, {dist}" if dist.lower().startswith("with ") \
+           else f"{to_base}, with {dist}"
 
 
 def draft_definition(member: Dict[str, Any], category: Dict[str, Any],

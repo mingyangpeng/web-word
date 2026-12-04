@@ -4330,25 +4330,48 @@ def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
 
     with right:
         with st.container(border=True):
-            st.markdown(f"**{_t('自动预览（共享图式 + 区别特征）', 'Auto preview (schema + feature)')}**")
+            st.markdown(f"**{_t('自动预览（属词 + 区别特征）', 'Auto preview (genus + feature)')}**")
+            # 实时联动：用输入框当前值 dist_en，不等保存
             preview = cat.compose_preview(
-                str(cur.get("schema_en") or ""),
-                str(sel.get("distinguishing_en") or ""))
-            st.info(preview or _t("（先填共享图式与区别特征）",
-                                  "(fill schema and feature first)"))
+                str(cur.get("schema_en") or ""), dist_en)
+            st.info(preview or _t("（先填属词与区别特征）",
+                                  "(fill genus and feature first)"))
             st.caption(_t("语料释义：{d}", "Corpus: {d}").format(
                 d=str(sel.get("definition") or "")))
-            st.caption(_t("预览仅供参考——研究者手动改定稿释义。",
-                          "Preview is reference only; researcher finalizes."))
+            st.caption(_t("改区别特征即实时更新预览；定稿框未手改时自动跟随，"
+                          "手改后保留你的版本。",
+                          "Preview updates live; final follows unless manually edited."))
+            mid = int(sel["id"])
             final = str(sel.get("revision_text") or "")
+            # session_state 联动：跟踪预览变化与定稿是否被手改
+            prev_key = f"hcd_cat_prevpreview_{mid}"
+            manual_key = f"hcd_cat_manual_{mid}"
+            def_key = f"hcd_cat_def_{mid}"
+            if prev_key not in st.session_state:
+                st.session_state[prev_key] = preview
+            if manual_key not in st.session_state:
+                st.session_state[manual_key] = False
+            if def_key not in st.session_state:
+                st.session_state[def_key] = final or preview
+            if (not st.session_state[manual_key]
+                    and st.session_state[prev_key] != preview):
+                st.session_state[def_key] = preview
+                st.session_state[prev_key] = preview
+
+            def _on_final_change():
+                st.session_state[manual_key] = True
+
             if _CODER_PLUS & roles:
                 text = st.text_area(_t("研究者定稿释义", "Final definition"),
-                                    value=final or preview, height=150,
-                                    key=f"hcd_cat_def_{int(sel['id'])}")
+                                    height=150, key=def_key,
+                                    on_change=_on_final_change)
                 if st.button(_t("保存定稿", "Save final"),
                              key="hcd_cat_save", type="primary"):
-                    if cat.save_revision(int(sel["id"]), text,
+                    if cat.save_revision(mid, text,
                                          int(me["id"]) if me else None):
+                        st.session_state[manual_key] = True
+                        st.session_state[prev_key] = cat.compose_preview(
+                            str(cur.get("schema_en") or ""), dist_en)
                         ui_kit.flash(_t("定稿释义已保存。"))
                         st.rerun()
                     else:
