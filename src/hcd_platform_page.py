@@ -4209,6 +4209,7 @@ def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
     研究者再手动改定稿释义。原型另存 definition_ref。
     """
     from src import hcd_categories as cat
+    from src import hcd_feature_phrases as fphr
 
     cats = cat.list_categories()
     if not cats:
@@ -4316,6 +4317,20 @@ def _render_tab_categorized_definitions(me: Dict[str, Any], roles: set) -> None:
             dist_zh = st.text_input("中文备注",
                                     value=str(sel.get("distinguishing") or ""),
                                     key=f"hcd_cat_dist_zh_{int(sel['id'])}")
+            def _draft_from_codes():
+                # 在 widget 实例化前写 session_state（Streamlit 规则）
+                d = fphr.distinguish_from_codes(int(sel["sense_id"]))
+                if d:
+                    st.session_state[f"hcd_cat_dist_en_{int(sel['id'])}"] = d
+                    st.session_state["hcd_cat_draft_msg"] = d
+
+            st.button(_t("从编码生成草稿", "Draft from codes"),
+                      key="hcd_cat_draft_codes", on_click=_draft_from_codes,
+                      help=_t("从 ①-B 细码生成骨架短语；已有内容不覆盖",
+                              "Draft skeleton from ①-B codes; no overwrite"))
+            if st.session_state.pop("hcd_cat_draft_msg", None):
+                ui_kit.flash(_t("已生成骨架（质感词请手补）。",
+                                "Skeleton drafted; add nuance manually."))
             if _CODER_PLUS & roles:
                 if st.button(_t("保存区别特征", "Save distinguishing"),
                              key="hcd_cat_save_dist"):
