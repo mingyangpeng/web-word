@@ -3011,7 +3011,7 @@ def render_interactive_graph_page() -> None:
 
     # 直接嵌本地静态文件（不是内联 HTML 字符串）—— 这样 Streamlit 重跑脚本时
     # iframe 的 src 不变，浏览器不会重载，图谱的布局与交互状态得以保留。
-    st.iframe(url, height=820)
+    st.iframe(url, height=1200)
 
     # 批次 62 功能开关：graph.cluster_browse
     from src.page_plugins import is_feature_enabled as _feat_gb
