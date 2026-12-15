@@ -67,12 +67,15 @@ git clone <repo-url> && cd web-word
 ./start stop             # 停止（数据卷永不删）；./start doctor 全量体检
 ```
 
-**数据库拓扑（批次 36 归一定版）**：
+**数据库拓扑（2026-12-15 实测更新）**：
 
 | 端口 | 实例 | 职责 |
 |---|---|---|
-| 3306 | 容器 MySQL（卷 `web-word-mysql-data`） | **唯一业务库** `web_word_db`（61 表：词典全量＋users＋全部业务表）——8501 与 8502 连同一个库 |
-| 3307 | 宿主 mysqld（仅开发机） | **仅 pytest 测试库**（30 个 `web_word_*_test` 动态建删）；业务数据与它无关 |
+| 3306 | 容器 MySQL（卷 `web-word-mysql-data`） | **唯一业务库** `web_word_db`（84 表：词典全量＋users＋HCD 标注/范畴/信度等全部业务表）——8501 连此库 |
+| 宿主 mysqld | 已停用（2026-12-15） | 不再使用；数据目录 `/usr/local/mysql/data` 仅作回滚备份。开机可能自启抢占 3306，届时 `sudo launchctl bootout system/com.oracle.oss.mysql.mysqld` |
+
+> 本机 Colima/lima 版本坑与完整启动方式见 `docs/dev/STARTUP_CURRENT.md`；
+> 快照必须从容器库导出（`source=container-mysql-3306`），勿用宿主空库。
 
 - **代码同步**：容器 bind mount 宿主 `src/` 等代码目录——容器跑的就是当前代码，
   改码后 `docker compose restart web`（约 3 秒）即生效，无需重建镜像。
