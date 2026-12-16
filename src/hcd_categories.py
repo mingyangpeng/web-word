@@ -333,6 +333,23 @@ def compose_preview(schema_en: str, distinguishing_en: str) -> str:
     to_base = base if base.startswith("to ") else "to " + base
     if neutral:
         return to_base
+    # 属词与区别特征同源（walk/walking、run/running）——视为无区别特征，
+    # 避免 "to walk with walking" 这类冗余（2026-12-16 实测修复）
+    if genus_mode:
+        # 只省略「属词本身的变形」：walking / runs / walked / running
+        core = dist.lower().strip().rstrip(".")
+        stem = base.lower()
+        variants = {
+            stem, stem + "s", stem + "ing", stem + "ed",
+            stem.rstrip("e") + "ing", stem.rstrip("e") + "ed",
+        }
+        # 短闭音节能双写辅音：run→running、hop→hopping
+        if len(stem) >= 3 and stem[-1] not in "aeiou" \
+                and stem[-2] in "aeiou" and stem[-3] not in "aeiou":
+            variants.add(stem + stem[-1] + "ing")
+            variants.add(stem + stem[-1] + "ed")
+        if core in variants:
+            return to_base
     if genus_mode:
         return f"{to_base} {dist}" if dist.lower().startswith("with ") \
                else f"{to_base} with {dist}"
